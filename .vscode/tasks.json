@@ -1,0 +1,34 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "$(check) Build",
+      "type": "shell",
+      "command": "cargo build --release",
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "$(arrow-right) Flash & Monitor",
+      "type": "shell",
+      "command": "cargo run --release",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "$(plug) Monitor",
+      "type": "shell",
+      "command": "espflash monitor",
+      "problemMatcher": []
+    },
+    {
+      "label": "$(trash) Clean",
+      "type": "shell",
+      "command": "cargo clean",
+      "problemMatcher": []
+    }
+  ]
+}

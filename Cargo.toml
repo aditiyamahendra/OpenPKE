@@ -1,0 +1,49 @@
+[package]
+name = "openpke"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+esp-hal = { version = "=1.0.0", features = ["esp32c3", "unstable"] }
+esp-rtos = { version = "0.2.0", features = ["esp32c3", "embassy", "esp-radio", "esp-alloc"] }
+esp-radio = { version = "0.17.0", features = ["esp32c3", "ble", "wifi", "coex", "esp-alloc", "unstable"] }
+esp-alloc = { version = "0.9.0", features = ["esp32c3"] }
+esp-bootloader-esp-idf = { version = "0.4.0", features = ["esp32c3"] }
+esp-println = { version = "0.16.0", features = ["esp32c3", "log-04"] }
+esp-backtrace = { version = "0.18.0", features = ["esp32c3", "panic-handler", "println"] }
+esp-storage = { version = "0.8.0", features = ["esp32c3"] }
+
+embassy-executor = "0.9.1"
+embassy-time = "0.5.0"
+embassy-sync = "0.7.2"
+embassy-futures = "0.1.2"
+embassy-embedded-hal = "0.5.0"
+static_cell = "2.1.1"
+sequential-storage = "4.0.1"
+aes = "0.8.4"
+embedded-io-async = "0.6.1"
+embedded-storage = "0.3.1"
+embassy-net = { version = "0.7.1", features = ["tcp", "udp", "dhcpv4", "medium-ethernet", "proto-ipv4"] }
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "sha256"] }
+sha2 = { version = "0.10.8", default-features = false }
+
+trouble-host = { version = "0.5", features = ["default-packet-pool-mtu-255", "gatt", "peripheral", "central", "scan", "security", "log"] }
+bt-hci = "0.6.0"
+rand_core = "0.6.4"
+log = "0.4.27"
+
+[profile.dev]
+opt-level = "s"
+
+[profile.dev.package.esp-radio]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+debug = 2
+debug-assertions = false
+incremental = false
+opt-level = "s"
+overflow-checks = false
+lto = "fat"

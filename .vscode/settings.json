@@ -1,0 +1,33 @@
+{
+  "rust-analyzer.cargo.target": "riscv32imc-unknown-none-elf",
+  "rust-analyzer.check.allTargets": false,
+  "rust-analyzer.cargo.buildScripts.enable": true,
+  "rust-analyzer.procMacro.enable": true,
+  "VsCodeTaskButtons.showCounter": false,
+  "VsCodeTaskButtons.tasks": [
+    {
+      "label": "$(check) Build",
+      "task": "$(check) Build",
+      "tooltip": "cargo build --release"
+    },
+    {
+      "label": "$(arrow-right) Flash & Monitor",
+      "task": "$(arrow-right) Flash & Monitor",
+      "tooltip": "cargo run --release"
+    },
+    {
+      "label": "$(plug) Monitor",
+      "task": "$(plug) Monitor",
+      "tooltip": "espflash monitor"
+    },
+    {
+      "label": "$(trash) Clean",
+      "task": "$(trash) Clean",
+      "tooltip": "cargo clean"
+    }
+  ],
+  "files.exclude": {
+    "**/.git": true,
+    "**/target": true
+  }
+}

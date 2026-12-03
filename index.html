@@ -1,0 +1,2464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>OpenPKE</title>
+<style>
+  :root {
+    --bg: #F2F2F7;
+    --card: #FFFFFF;
+    --card-secondary: #F2F2F7;
+    --card-tertiary: #E5E5EA;
+    --glass: rgba(255, 255, 255, 0.78);
+    --glass-pill: rgba(255, 255, 255, 0.86);
+    --pill-active: rgba(0, 0, 0, 0.065);
+    --text: #000000;
+    --text-secondary: rgba(60, 60, 67, 0.68);
+    --text-tertiary: rgba(60, 60, 67, 0.36);
+    --sep: rgba(60, 60, 67, 0.16);
+    --blue: #007AFF;
+    --blue-tint: rgba(0, 122, 255, 0.12);
+    --green: #34C759;
+    --green-text: #1E8E3E;
+    --green-tint: rgba(52, 199, 89, 0.14);
+    --amber: #FF9500;
+    --amber-text: #B25E00;
+    --amber-tint: rgba(255, 149, 0, 0.15);
+    --red: #FF3B30;
+    --red-tint: rgba(255, 59, 48, 0.13);
+    --switch-off: #E9E9EA;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+    --shadow-glass: 0 8px 28px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
+    --radius-card: 16px;
+    --radius-sub: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+  }
+
+  [data-theme="dark"] {
+    --bg: #000000;
+    --card: #1C1C1E;
+    --card-secondary: #2C2C2E;
+    --card-tertiary: #3A3A3C;
+    --glass: rgba(28, 28, 30, 0.78);
+    --glass-pill: rgba(36, 36, 38, 0.86);
+    --pill-active: rgba(255, 255, 255, 0.14);
+    --text: #FFFFFF;
+    --text-secondary: rgba(235, 235, 245, 0.64);
+    --text-tertiary: rgba(235, 235, 245, 0.34);
+    --sep: rgba(84, 84, 88, 0.48);
+    --blue: #0A84FF;
+    --blue-tint: rgba(10, 132, 255, 0.18);
+    --green: #30D158;
+    --green-text: #32D74B;
+    --green-tint: rgba(48, 209, 88, 0.18);
+    --amber: #FF9F0A;
+    --amber-text: #FFB340;
+    --amber-tint: rgba(255, 159, 10, 0.18);
+    --red: #FF453A;
+    --red-tint: rgba(255, 69, 58, 0.18);
+    --switch-off: #39393D;
+    --shadow-card: none;
+    --shadow-glass: 0 10px 32px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 16px;
+    line-height: 1.38;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior-y: none;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, input {
+    font-family: inherit;
+  }
+
+  button:focus-visible, input:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+
+  /* Top Navigation Bar */
+  .nav-bar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    padding-top: env(safe-area-inset-top);
+    background: transparent;
+    transition: background-color 0.2s ease, border-color 0.2s ease;
+    border-bottom: 0.5px solid transparent;
+  }
+
+  .nav-bar.scrolled {
+    background: var(--glass);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom-color: var(--sep);
+  }
+
+  .nav-inner {
+    max-width: 560px;
+    margin: 0 auto;
+    height: 48px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .nav-brand {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .nav-inline-title {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  .nav-bar.scrolled .nav-inline-title {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .icon-btn {
+    width: 36px;
+    height: 36px;
+    min-width: 44px;
+    min-height: 44px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--blue);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    margin-right: -6px;
+  }
+
+  .icon-btn:active {
+    background: var(--pill-active);
+  }
+
+  /* Page Container */
+  .container {
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 0 16px calc(104px + env(safe-area-inset-bottom));
+  }
+
+  .large-title {
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.12;
+    margin: 4px 0 18px;
+  }
+
+  .page[hidden] {
+    display: none;
+  }
+
+  /* Cards & Sections */
+  .section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    margin: 22px 0 8px;
+  }
+
+  .section-title {
+    font-size: 13px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--text-secondary);
+  }
+
+  .section-footer {
+    font-size: 13px;
+    color: var(--text-secondary);
+    padding: 8px 6px 0;
+    line-height: 1.4;
+  }
+
+  .card {
+    background: var(--card);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .card-pad {
+    padding: 16px;
+  }
+
+  /* Vehicle Status & Relay Card */
+  .status-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .lock-state {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .lock-badge {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--blue-tint);
+    color: var(--blue);
+    flex-shrink: 0;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  .lock-badge.unlocked {
+    background: var(--green-tint);
+    color: var(--green-text);
+  }
+
+  .lock-label {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .lock-sub {
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  .conn-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    background: var(--card-secondary);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .conn-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+  }
+
+  .conn-dot.ap {
+    background: var(--amber);
+  }
+
+  .relay-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .relay-btn {
+    min-height: 46px;
+    border: none;
+    border-radius: 999px;
+    font-size: 16px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+    transition: transform 0.12s ease, opacity 0.15s ease;
+  }
+
+  .relay-btn:active {
+    transform: scale(0.97);
+  }
+
+  .relay-btn.unlock {
+    background: var(--blue);
+    color: #FFFFFF;
+  }
+
+  .relay-btn.lock {
+    background: var(--card-secondary);
+    color: var(--text);
+  }
+
+  /* Tinted Pill Buttons */
+  .pill-btn {
+    min-height: 34px;
+    padding: 6px 12px;
+    border: none;
+    border-radius: 999px;
+    background: var(--blue-tint);
+    color: var(--blue);
+    font-size: 14px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+
+  .pill-btn:active {
+    opacity: 0.72;
+  }
+
+  .pill-btn.green {
+    background: var(--green-tint);
+    color: var(--green-text);
+  }
+
+  .pill-btn.amber {
+    background: var(--amber-tint);
+    color: var(--amber-text);
+  }
+
+  .pill-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  /* Paired Device List */
+  .device-row {
+    width: 100%;
+    min-height: 62px;
+    padding: 10px 16px;
+    background: transparent;
+    border: none;
+    border-bottom: 0.5px solid var(--sep);
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .device-row:last-child {
+    border-bottom: none;
+  }
+
+  .device-row:active {
+    background: var(--card-secondary);
+  }
+
+  .device-row.disabled {
+    opacity: 0.55;
+  }
+
+  .dev-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--blue-tint);
+    color: var(--blue);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .dev-icon.passive {
+    background: var(--card-secondary);
+    color: var(--text-secondary);
+  }
+
+  .dev-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dev-name {
+    font-size: 16px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dev-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .tag {
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--blue-tint);
+    color: var(--blue);
+  }
+
+  .tag.passive {
+    background: var(--card-secondary);
+    color: var(--text-secondary);
+  }
+
+  .tag.off {
+    background: var(--amber-tint);
+    color: var(--amber-text);
+  }
+
+  .dev-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .rssi-pill {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .rssi-pill.active {
+    color: var(--green-text);
+  }
+
+  .chevron {
+    color: var(--text-tertiary);
+  }
+
+  .empty-state {
+    padding: 32px 20px;
+    text-align: center;
+    color: var(--text-secondary);
+  }
+
+  .empty-state strong {
+    display: block;
+    color: var(--text);
+    font-size: 16px;
+    margin-bottom: 4px;
+  }
+
+  .empty-state span {
+    font-size: 14px;
+  }
+
+  /* Sensitivity & Threshold Card */
+  .thresh-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .thresh-title {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+
+  .thresh-summary {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-align: right;
+  }
+
+  .detect-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sub);
+    background: var(--card-secondary);
+    margin-bottom: 16px;
+  }
+
+  .detect-label {
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+
+  .detect-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .detect-val {
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  /* Dual-Marker Range Bar */
+  .range-viz {
+    margin: 6px 0 18px;
+  }
+
+  .range-pills {
+    position: relative;
+    height: 24px;
+    margin-bottom: 4px;
+  }
+
+  .range-pills-bottom {
+    position: relative;
+    height: 24px;
+    margin-top: 4px;
+  }
+
+  .marker-pill {
+    position: absolute;
+    transform: translateX(-50%);
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .marker-pill.unlock {
+    background: var(--green-tint);
+    color: var(--green-text);
+  }
+
+  .marker-pill.lock {
+    background: var(--amber-tint);
+    color: var(--amber-text);
+  }
+
+  .range-track {
+    position: relative;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--card-secondary);
+  }
+
+  .range-fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: linear-gradient(90deg, var(--amber), var(--green));
+    opacity: 0.35;
+    border-radius: 999px;
+  }
+
+  .marker-tick {
+    position: absolute;
+    top: -6px;
+    bottom: -6px;
+    width: 3px;
+    border-radius: 2px;
+    transform: translateX(-50%);
+  }
+
+  .marker-tick.unlock {
+    background: var(--green);
+  }
+
+  .marker-tick.lock {
+    background: var(--amber);
+  }
+
+  .range-scale {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-top: 6px;
+  }
+
+  .gap-badge {
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  /* Sub-cards inside Sensitivity */
+  .sub-card {
+    background: var(--card-secondary);
+    border-radius: var(--radius-sub);
+    padding: 14px;
+    margin-top: 12px;
+  }
+
+  .sub-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .sub-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
+
+  .dot.green { background: var(--green); }
+  .dot.amber { background: var(--amber); }
+
+  .sub-val {
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+
+  /* True iOS UISlider */
+  input[type="range"].ios-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--card-tertiary);
+    outline: none;
+  }
+
+  input[type="range"].ios-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+    cursor: pointer;
+  }
+
+  input[type="range"].ios-slider::-moz-range-thumb {
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+    cursor: pointer;
+  }
+
+  .stepper-group {
+    display: inline-flex;
+    gap: 6px;
+  }
+
+  .step-btn {
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-radius: 11px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 20px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  .step-btn:active {
+    background: var(--card-tertiary);
+  }
+
+  /* Inset Rows, Inputs & Switches */
+  .list-row {
+    min-height: 48px;
+    padding: 10px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 0.5px solid var(--sep);
+  }
+
+  .list-row:last-child {
+    border-bottom: none;
+  }
+
+  .row-label {
+    font-size: 16px;
+    font-weight: 400;
+  }
+
+  .row-sub {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+
+  .row-value {
+    font-size: 15px;
+    color: var(--text-secondary);
+    text-align: right;
+  }
+
+  /* iOS Segmented Control */
+  .segmented {
+    display: flex;
+    background: var(--card-secondary);
+    padding: 2px;
+    border-radius: 9px;
+    position: relative;
+  }
+
+  .seg-btn {
+    flex: 1;
+    min-height: 32px;
+    padding: 5px 10px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .seg-btn.active {
+    background: var(--card);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  }
+
+  /* iOS UISwitch */
+  .ios-switch {
+    position: relative;
+    width: 51px;
+    height: 31px;
+    flex-shrink: 0;
+  }
+
+  .ios-switch input {
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+    z-index: 2;
+  }
+
+  .switch-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--switch-off);
+    transition: background-color 0.2s ease;
+  }
+
+  .switch-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ios-switch input:checked + .switch-track {
+    background: var(--green);
+  }
+
+  .ios-switch input:checked + .switch-track .switch-knob {
+    transform: translateX(20px);
+  }
+
+  /* Form Fields */
+  .field-row {
+    padding: 10px 16px;
+    border-bottom: 0.5px solid var(--sep);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .field-row:last-child {
+    border-bottom: none;
+  }
+
+  .field-label {
+    width: 96px;
+    font-size: 15px;
+    color: var(--text);
+    flex-shrink: 0;
+  }
+
+  .field-input {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 16px;
+    outline: none;
+  }
+
+  .field-input::placeholder {
+    color: var(--text-tertiary);
+  }
+
+  .full-btn {
+    width: 100%;
+    min-height: 48px;
+    border: none;
+    border-radius: 12px;
+    background: var(--blue);
+    color: #FFFFFF;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .full-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .full-btn.tinted {
+    background: var(--blue-tint);
+    color: var(--blue);
+  }
+
+  .full-btn.destructive {
+    background: var(--card);
+    color: var(--red);
+  }
+
+  .full-btn.destructive.armed {
+    background: var(--red);
+    color: #FFFFFF;
+  }
+
+  /* Wi-Fi Scan List */
+  .scan-list {
+    border-top: 0.5px solid var(--sep);
+  }
+
+  .scan-item {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 16px;
+    border: none;
+    border-bottom: 0.5px solid var(--sep);
+    background: var(--card-secondary);
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 15px;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .scan-item:last-child {
+    border-bottom: none;
+  }
+
+  /* OTA Progress */
+  .progress-wrap {
+    margin-top: 12px;
+  }
+
+  .progress-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--card-secondary);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--blue);
+    transition: width 0.2s ease;
+  }
+
+  .progress-text {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-top: 6px;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Floating Liquid Glass Bottom Pill Tab Bar */
+  .tab-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    z-index: 40;
+    display: flex;
+    justify-content: center;
+    padding: 0 16px;
+    pointer-events: none;
+  }
+
+  .tab-pill {
+    pointer-events: auto;
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    width: 100%;
+    max-width: 340px;
+    padding: 5px;
+    border-radius: 999px;
+    background: var(--glass-pill);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    box-shadow: var(--shadow-glass);
+    border: 0.5px solid var(--sep);
+  }
+
+  .tab-indicator {
+    position: absolute;
+    top: 5px;
+    bottom: 5px;
+    left: 5px;
+    width: calc((100% - 10px) / 3);
+    border-radius: 999px;
+    background: var(--pill-active);
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+  }
+
+  .tab-btn {
+    position: relative;
+    z-index: 1;
+    min-height: 50px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+    border-radius: 999px;
+    transition: color 0.18s ease;
+  }
+
+  .tab-btn.active {
+    color: var(--text);
+  }
+
+  .tab-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  /* iOS Bottom Sheets */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.38);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.24s ease;
+  }
+
+  .sheet-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 70;
+    max-width: 560px;
+    margin: 0 auto;
+    max-height: 90vh;
+    background: var(--bg);
+    border-radius: 22px 22px 0 0;
+    transform: translateY(104%);
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    display: flex;
+    flex-direction: column;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  }
+
+  .sheet.open {
+    transform: translateY(0);
+  }
+
+  .sheet-grabber {
+    width: 36px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--text-tertiary);
+    margin: 8px auto 4px;
+    flex-shrink: 0;
+  }
+
+  .sheet-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px 12px;
+    flex-shrink: 0;
+  }
+
+  .sheet-title {
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  .sheet-action {
+    min-width: 56px;
+    min-height: 36px;
+    border: none;
+    background: transparent;
+    color: var(--blue);
+    font-size: 16px;
+    font-weight: 400;
+    cursor: pointer;
+    padding: 0 4px;
+  }
+
+  .sheet-action.bold {
+    font-weight: 600;
+  }
+
+  .sheet-action:disabled {
+    color: var(--text-tertiary);
+    cursor: default;
+  }
+
+  .sheet-body {
+    overflow-y: auto;
+    padding: 0 16px 16px;
+  }
+
+  .pane[hidden] {
+    display: none;
+  }
+
+  /* Step List in IRK Handoff */
+  .step-list {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .handoff-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .step-num {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--blue-tint);
+    color: var(--blue);
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .step-copy strong {
+    display: block;
+    font-size: 15px;
+    margin-bottom: 2px;
+  }
+
+  .step-copy span {
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  /* Detail Hero */
+  .detail-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 8px 0 18px;
+    gap: 8px;
+  }
+
+  .hero-icon {
+    width: 56px;
+    height: 56px;
+    border-radius: 15px;
+    background: var(--blue-tint);
+    color: var(--blue);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .hero-icon.passive {
+    background: var(--card);
+    color: var(--text-secondary);
+  }
+
+  /* Toast Banner */
+  .toast {
+    position: fixed;
+    top: calc(56px + env(safe-area-inset-top));
+    left: 50%;
+    transform: translate(-50%, -16px);
+    z-index: 90;
+    padding: 9px 16px;
+    border-radius: 999px;
+    background: var(--glass-pill);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    box-shadow: var(--shadow-glass);
+    border: 0.5px solid var(--sep);
+    font-size: 14px;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    white-space: nowrap;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .spinning {
+    animation: spin 0.8s linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<header class="nav-bar" id="navBar">
+  <div class="nav-inner">
+    <div class="nav-brand">OpenPKE</div>
+    <div class="nav-inline-title" id="navInlineTitle">Devices</div>
+    <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle appearance">
+      <svg id="themeIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<main class="container">
+  <!-- PAGE 1: DEVICES -->
+  <section class="page" id="page-devices" aria-labelledby="title-devices">
+    <h1 class="large-title" id="title-devices">Devices</h1>
+
+    <div class="card card-pad">
+      <div class="status-top">
+        <div class="lock-state">
+          <div class="lock-badge" id="lockBadge">
+            <svg id="lockGlyph" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            </svg>
+          </div>
+          <div>
+            <div class="lock-label" id="vehicleStateLabel">Locked</div>
+            <div class="lock-sub" id="vehicleStateSub">Ready for proximity key</div>
+          </div>
+        </div>
+        <div class="conn-pill" id="connPill">
+          <span class="conn-dot ap" id="connDot"></span>
+          <span class="num" id="connText">AP • 03:00</span>
+        </div>
+      </div>
+
+      <div class="relay-grid">
+        <button class="relay-btn unlock" id="btnUnlock" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+            <path d="M8 11V7a4 4 0 0 1 7.5-1.9"></path>
+          </svg>
+          Unlock
+        </button>
+        <button class="relay-btn lock" id="btnLock" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+          </svg>
+          Lock
+        </button>
+      </div>
+    </div>
+
+    <div class="section-header">
+      <span class="section-title num" id="pairedCountLabel">Paired Devices • 0/60</span>
+      <button class="pill-btn" id="openPairBtn" type="button">+ Pair</button>
+    </div>
+
+    <div class="card" id="deviceList">
+      <div class="empty-state">
+        <strong>No Paired Devices</strong>
+        <span>Tap + Pair to add a watch, beacon, or bonded phone.</span>
+      </div>
+    </div>
+    <div class="section-footer">
+      Supports up to 30 bonded IRK phones and 30 passive BLE watches or beacons.
+    </div>
+  </section>
+
+  <!-- PAGE 2: THRESHOLD & SENSITIVITY -->
+  <section class="page" id="page-sensitivity" hidden aria-labelledby="title-sensitivity">
+    <h1 class="large-title" id="title-sensitivity">Threshold &amp; Sensitivity</h1>
+
+    <div class="card card-pad">
+      <div class="thresh-head">
+        <div class="thresh-title">Signal Thresholds &amp; Sensitivity</div>
+        <div class="thresh-summary num" id="threshSummary">-70 / -85 dBm · 15s</div>
+      </div>
+
+      <div class="detect-row">
+        <div class="detect-label" id="lastDetectedLabel">Last detected: --</div>
+        <div class="detect-actions">
+          <span class="detect-val num" id="liveRssiVal">-- dBm</span>
+          <button class="pill-btn" id="measureBtn" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+              <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+              <circle cx="12" cy="20" r="1"></circle>
+            </svg>
+            <span id="measureBtnText">Measure</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="range-viz">
+        <div class="range-pills">
+          <span class="marker-pill unlock num" id="unlockPill" style="left: 50%;">Unlock -70</span>
+        </div>
+        <div class="range-track">
+          <div class="range-fill" id="rangeFill" style="left: 25%; right: 50%;"></div>
+          <div class="marker-tick lock" id="lockTick" style="left: 25%;"></div>
+          <div class="marker-tick unlock" id="unlockTick" style="left: 50%;"></div>
+        </div>
+        <div class="range-pills-bottom">
+          <span class="marker-pill lock num" id="lockPill" style="left: 25%;">Lock -85</span>
+        </div>
+        <div class="range-scale num">
+          <span>-100 dBm (Weak)</span>
+          <span class="gap-badge" id="gapLabel">15 dB gap</span>
+          <span>-40 dBm (Strong)</span>
+        </div>
+      </div>
+
+      <div class="sub-card">
+        <div class="sub-head">
+          <div class="sub-title"><span class="dot green"></span>Unlock Signal Threshold</div>
+          <div class="sub-val num" id="unlockValLabel">-70 dBm</div>
+        </div>
+        <div class="slider-row">
+          <input class="ios-slider" id="unlockSlider" type="range" min="-85" max="-40" step="1" value="-70" aria-label="Unlock signal threshold">
+          <div class="stepper-group">
+            <button class="step-btn" id="unlockMinus" type="button" aria-label="Decrease unlock threshold">−</button>
+            <button class="step-btn" id="unlockPlus" type="button" aria-label="Increase unlock threshold">+</button>
+          </div>
+        </div>
+        <button class="pill-btn green" id="setUnlockHereBtn" type="button" disabled>Set Here</button>
+      </div>
+
+      <div class="sub-card">
+        <div class="sub-head">
+          <div class="sub-title"><span class="dot amber"></span>Lock Signal Threshold</div>
+          <div class="sub-val num" id="lockValLabel">-85 dBm</div>
+        </div>
+        <div class="slider-row">
+          <input class="ios-slider" id="lockSlider" type="range" min="-100" max="-55" step="1" value="-85" aria-label="Lock signal threshold">
+          <div class="stepper-group">
+            <button class="step-btn" id="lockMinus" type="button" aria-label="Decrease lock threshold">−</button>
+            <button class="step-btn" id="lockPlus" type="button" aria-label="Increase lock threshold">+</button>
+          </div>
+        </div>
+        <button class="pill-btn amber" id="setLockHereBtn" type="button" disabled>Set Here</button>
+      </div>
+    </div>
+
+    <div class="section-header">
+      <span class="section-title">Timing &amp; Power</span>
+    </div>
+
+    <div class="card">
+      <div class="list-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <span class="row-label">Walk-Away Lock Delay</span>
+          <span class="row-value num" id="delayValLabel">15s</span>
+        </div>
+        <div class="segmented" role="radiogroup" aria-label="Walk-away lock delay">
+          <button class="seg-btn" type="button" data-delay="0">0s</button>
+          <button class="seg-btn" type="button" data-delay="3">3s</button>
+          <button class="seg-btn" type="button" data-delay="5">5s</button>
+          <button class="seg-btn active" type="button" data-delay="15">15s</button>
+        </div>
+      </div>
+
+      <div class="list-row">
+        <div>
+          <div class="row-label">Adaptive Scan Duty Cycle</div>
+          <div class="row-sub">Reduces BLE scan rate when idle</div>
+        </div>
+        <label class="ios-switch">
+          <input type="checkbox" id="adaptiveSwitch" checked>
+          <span class="switch-track"><span class="switch-knob"></span></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="section-footer" style="display: flex; justify-content: space-between; align-items: center;">
+      <span id="saveStateLabel">Enforces 15 dB hysteresis gap.</span>
+      <button class="sheet-action" id="resetThreshBtn" type="button" style="font-size: 14px;">Reset</button>
+    </div>
+  </section>
+
+  <!-- PAGE 3: SYSTEM & FIRMWARE -->
+  <section class="page" id="page-firmware" hidden aria-labelledby="title-firmware">
+    <h1 class="large-title" id="title-firmware">System &amp; Firmware</h1>
+
+    <div class="section-header" style="margin-top: 4px;">
+      <span class="section-title">Router Wi-Fi (Station Mode)</span>
+      <button class="pill-btn" id="scanWifiBtn" type="button">
+        <svg id="scanWifiIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+          <polyline points="21 3 21 9 15 9"></polyline>
+        </svg>
+        Scan
+      </button>
+    </div>
+
+    <div class="card">
+      <div class="list-row">
+        <div>
+          <div class="row-label">Connect to Router</div>
+          <div class="row-sub" id="staStatusSub">Disconnected • openpke.local</div>
+        </div>
+        <label class="ios-switch">
+          <input type="checkbox" id="staEnableSwitch">
+          <span class="switch-track"><span class="switch-knob"></span></span>
+        </label>
+      </div>
+
+      <div id="wifiScanResults" class="scan-list" hidden></div>
+
+      <div class="field-row">
+        <label class="field-label" for="staSsid">Network</label>
+        <input class="field-input" id="staSsid" type="text" maxlength="32" placeholder="2.4 GHz Wi-Fi SSID" autocomplete="off">
+      </div>
+      <div class="field-row">
+        <label class="field-label" for="staPass">Password</label>
+        <input class="field-input" id="staPass" type="password" maxlength="63" placeholder="Router password" autocomplete="off">
+        <button class="sheet-action" id="toggleStaPass" type="button" style="font-size: 14px;">Show</button>
+      </div>
+      <div class="card-pad" style="padding-top: 12px;">
+        <button class="full-btn tinted" id="saveStaBtn" type="button">Save &amp; Connect</button>
+      </div>
+    </div>
+    <div class="section-footer">
+      If the router is unreachable for 15s, OpenPKE falls back to Direct Hotspot so you are never locked out.
+    </div>
+
+    <div class="section-header">
+      <span class="section-title">Direct Hotspot (SoftAP Fallback)</span>
+    </div>
+
+    <div class="card">
+      <div class="field-row">
+        <label class="field-label" for="apSsid">Hotspot Name</label>
+        <input class="field-input" id="apSsid" type="text" maxlength="32" value="OpenPKE" autocomplete="off">
+      </div>
+      <div class="field-row">
+        <label class="field-label" for="apPass">Password</label>
+        <input class="field-input" id="apPass" type="password" maxlength="63" placeholder="Min 8 characters" autocomplete="off">
+        <button class="sheet-action" id="toggleApPass" type="button" style="font-size: 14px;">Show</button>
+      </div>
+      <div class="list-row">
+        <span class="row-label">Gateway Address</span>
+        <span class="row-value num">192.168.4.1</span>
+      </div>
+      <div class="card-pad" style="padding-top: 12px;">
+        <button class="full-btn tinted" id="saveApBtn" type="button">Save Hotspot Settings</button>
+      </div>
+    </div>
+
+    <div class="section-header">
+      <span class="section-title">Controller &amp; Partition</span>
+    </div>
+
+    <div class="card">
+      <div class="list-row">
+        <span class="row-label">Firmware Version</span>
+        <span class="row-value num" id="fwVersionVal">OpenPKE v1.0.0</span>
+      </div>
+      <div class="list-row">
+        <span class="row-label">Active Partition</span>
+        <span class="row-value num" id="fwSlotVal">ota_0 • Verified</span>
+      </div>
+      <div class="list-row">
+        <span class="row-label">Boot Guard</span>
+        <span class="row-value">3-Boot Rollback Active</span>
+      </div>
+      <div class="list-row">
+        <div>
+          <div class="row-label">AP Config Timeout</div>
+          <div class="row-sub num" id="apTimerSub">03:00 remaining</div>
+        </div>
+        <button class="pill-btn" id="extendApBtn" type="button">Extend +3m</button>
+      </div>
+    </div>
+
+    <div class="section-header">
+      <span class="section-title">Signed OTA Update</span>
+    </div>
+
+    <div class="card card-pad">
+      <input type="file" id="otaFileInput" accept=".bin" hidden>
+      <div class="list-row" style="padding: 0 0 12px; border-bottom: 0.5px solid var(--sep); margin-bottom: 12px;">
+        <div style="min-width: 0; flex: 1;">
+          <div class="row-label" id="otaFileName" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">No firmware selected</div>
+          <div class="row-sub" id="otaFileMeta">ECDSA P-256 signed .bin image</div>
+        </div>
+        <button class="pill-btn" id="chooseOtaBtn" type="button">Choose .bin</button>
+      </div>
+
+      <button class="full-btn" id="installOtaBtn" type="button" disabled>Install Update</button>
+
+      <div class="progress-wrap" id="otaProgressWrap" hidden>
+        <div class="progress-bar"><div class="progress-fill" id="otaProgressFill"></div></div>
+        <div class="progress-text num">
+          <span id="otaProgressLabel">Uploading…</span>
+          <span id="otaProgressPct">0%</span>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top: 20px;">
+      <button class="full-btn destructive" id="rebootBtn" type="button">Restart &amp; Exit AP Mode</button>
+    </div>
+  </section>
+</main>
+
+<!-- FLOATING LIQUID GLASS PILL TAB BAR -->
+<nav class="tab-dock" aria-label="Main navigation">
+  <div class="tab-pill" role="tablist">
+    <div class="tab-indicator" id="tabIndicator"></div>
+
+    <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="devices" data-index="0">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/>
+      </svg>
+      <span class="tab-label">Devices</span>
+    </button>
+
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="sensitivity" data-index="1">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <line x1="4" y1="7" x2="20" y2="7"></line>
+        <circle cx="9" cy="7" r="2.5" fill="currentColor"></circle>
+        <line x1="4" y1="17" x2="20" y2="17"></line>
+        <circle cx="15" cy="17" r="2.5" fill="currentColor"></circle>
+      </svg>
+      <span class="tab-label">Sensitivity</span>
+    </button>
+
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="firmware" data-index="2">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M9 3v2H7a2 2 0 0 0-2 2v2H3v2h2v2H3v2h2v2a2 2 0 0 0 2 2h2v2h2v-2h2v2h2v-2h2a2 2 0 0 0 2-2v-2h2v-2h-2v-2h2V9h-2V7a2 2 0 0 0-2-2h-2V3h-2v2h-2V3H9zm0 6h6v6H9V9z"/>
+      </svg>
+      <span class="tab-label">Firmware</span>
+    </button>
+  </div>
+</nav>
+
+<!-- SHEET BACKDROP -->
+<div class="sheet-backdrop" id="sheetBackdrop"></div>
+
+<!-- + PAIR BOTTOM SHEET -->
+<div class="sheet" id="pairSheet" role="dialog" aria-modal="true" aria-labelledby="pairSheetTitle">
+  <div class="sheet-grabber"></div>
+  <div class="sheet-header">
+    <button class="sheet-action" id="closePairBtn" type="button">Cancel</button>
+    <div class="sheet-title" id="pairSheetTitle">Pair Device</div>
+    <div style="width: 56px;"></div>
+  </div>
+
+  <div class="sheet-body">
+    <div class="segmented" style="margin-bottom: 18px;" role="tablist">
+      <button class="seg-btn active" id="pairTabWatch" type="button" role="tab" aria-selected="true">Watch / Beacon</button>
+      <button class="seg-btn" id="pairTabPhone" type="button" role="tab" aria-selected="false">Phone (IRK)</button>
+    </div>
+
+    <!-- PANE A: WATCH / BEACON -->
+    <div class="pane" id="paneWatch">
+      <div class="section-header" style="margin-top: 0;">
+        <span class="section-title num" id="passiveSlotLabel">Nearby Devices • 0/30 Slots</span>
+        <button class="pill-btn" id="refreshBleBtn" type="button">
+          <svg id="refreshBleIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+          Refresh
+        </button>
+      </div>
+
+      <div class="card" id="nearbyBleList" style="margin-bottom: 18px;">
+        <div class="empty-state" style="padding: 18px 16px;">
+          <span>Tap Refresh to scan nearby passive watches and beacons.</span>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <span class="section-title">Manual Entry</span>
+      </div>
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="field-row">
+          <label class="field-label" for="passiveNameInput">Name</label>
+          <input class="field-input" id="passiveNameInput" type="text" maxlength="24" placeholder="e.g. Xiaomi Watch S4">
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="passiveMacInput">BLE MAC</label>
+          <input class="field-input num" id="passiveMacInput" type="text" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocomplete="off">
+        </div>
+      </div>
+
+      <button class="full-btn" id="addPassiveBtn" type="button" disabled>Add Passive Key</button>
+    </div>
+
+    <!-- PANE B: PHONE (IRK) -->
+    <div class="pane" id="panePhone" hidden>
+      <div class="section-header" style="margin-top: 0;">
+        <span class="section-title num" id="irkSlotLabel">Bonded Phones • 0/30 Slots</span>
+      </div>
+
+      <div class="card step-list" style="margin-bottom: 16px;" id="irkGuideCard">
+        <div class="handoff-step">
+          <div class="step-num">1</div>
+          <div class="step-copy">
+            <strong>Wi-Fi Dashboard Closes</strong>
+            <span>OpenPKE reboots out of AP mode into a 30-second BLE pairing window.</span>
+          </div>
+        </div>
+        <div class="handoff-step">
+          <div class="step-num">2</div>
+          <div class="step-copy">
+            <strong>Pair in iOS Bluetooth</strong>
+            <span>Open Settings → Bluetooth on your iPhone and tap OpenPKE under Other Devices.</span>
+          </div>
+        </div>
+        <div class="handoff-step">
+          <div class="step-num">3</div>
+          <div class="step-copy">
+            <strong>Auto-Save &amp; Resume</strong>
+            <span>OpenPKE extracts the 16-byte IRK to flash and resumes proximity scanning.</span>
+          </div>
+        </div>
+      </div>
+
+      <button class="full-btn" id="startIrkPairBtn" type="button">Reboot into Pairing Mode (30s)</button>
+    </div>
+  </div>
+</div>
+
+<!-- DEVICE DETAIL BOTTOM SHEET -->
+<div class="sheet" id="detailSheet" role="dialog" aria-modal="true" aria-labelledby="detailSheetTitle">
+  <div class="sheet-grabber"></div>
+  <div class="sheet-header">
+    <button class="sheet-action" id="closeDetailBtn" type="button">Close</button>
+    <div class="sheet-title" id="detailSheetTitle">Device Details</div>
+    <button class="sheet-action bold" id="saveDetailBtn" type="button" disabled>Save</button>
+  </div>
+
+  <div class="sheet-body">
+    <div class="detail-hero">
+      <div class="hero-icon" id="detailHeroIcon"></div>
+      <span class="tag" id="detailTypeBadge">IRK</span>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <div class="field-row">
+        <label class="field-label" for="detailNameInput">Name</label>
+        <input class="field-input" id="detailNameInput" type="text" maxlength="24">
+      </div>
+      <div class="list-row">
+        <div>
+          <div class="row-label">Enable Key</div>
+          <div class="row-sub">Allow proximity unlock &amp; lock triggers</div>
+        </div>
+        <label class="ios-switch">
+          <input type="checkbox" id="detailEnableSwitch" checked>
+          <span class="switch-track"><span class="switch-knob"></span></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <div class="list-row">
+        <span class="row-label">Authentication</span>
+        <span class="row-value" id="detailAuthVal">Bonded IRK</span>
+      </div>
+      <div class="list-row">
+        <span class="row-label" id="detailIdLabel">Fingerprint</span>
+        <span class="row-value num" id="detailIdVal">--</span>
+      </div>
+      <div class="list-row">
+        <span class="row-label">Storage Slot</span>
+        <span class="row-value num" id="detailSlotVal">--</span>
+      </div>
+      <div class="list-row">
+        <span class="row-label">Last RSSI</span>
+        <span class="row-value num" id="detailRssiVal">-- dBm</span>
+      </div>
+    </div>
+
+    <button class="full-btn destructive" id="deleteDeviceBtn" type="button">Remove Device</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    locked: true,
+    mode: "ap",
+    apRemaining: 180,
+    lanHost: "openpke.local",
+    devices: [],
+    unlockDbm: -70,
+    lockDbm: -85,
+    lockDelay: 15,
+    adaptiveScan: true,
+    measuredDbm: null,
+    activeDeviceId: null,
+    deleteArmed: false,
+    rebootArmed: false
+  };
+
+  /* Theme Initialization */
+  const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
+  function applyTheme(dark) {
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    $("themeIcon").innerHTML = dark
+      ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
+      : '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>';
+  }
+  const savedTheme = localStorage.getItem("openpke_theme");
+  applyTheme(savedTheme ? savedTheme === "dark" : prefersDark.matches);
+  $("themeBtn").addEventListener("click", () => {
+    const nextDark = document.documentElement.getAttribute("data-theme") !== "dark";
+    localStorage.setItem("openpke_theme", nextDark ? "dark" : "light");
+    applyTheme(nextDark);
+  });
+
+  /* Toast */
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  /* Scroll Large Title Collapse */
+  window.addEventListener("scroll", () => {
+    $("navBar").classList.toggle("scrolled", window.scrollY > 24);
+  }, { passive: true });
+
+  /* Floating Bottom Pill Tab Navigation */
+  const titles = {
+    devices: "Devices",
+    sensitivity: "Threshold & Sensitivity",
+    firmware: "System & Firmware"
+  };
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      const idx = Number(btn.dataset.index);
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+      $("tabIndicator").style.transform = `translateX(${idx * 100}%)`;
+      document.querySelectorAll(".page").forEach((p) => {
+        p.hidden = p.id !== `page-${target}`;
+      });
+      $("navInlineTitle").textContent = titles[target];
+      window.scrollTo({ top: 0, behavior: "instant" });
+    });
+  });
+
+  /* API Helper */
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: opts.body && !(opts.body instanceof ArrayBuffer)
+        ? { "Content-Type": "application/json" }
+        : undefined,
+      ...opts
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ct = res.headers.get("content-type") || "";
+    return ct.includes("application/json") ? res.json() : null;
+  }
+
+  /* Render Devices & Status */
+  function renderStatus() {
+    $("vehicleStateLabel").textContent = state.locked ? "Locked" : "Unlocked";
+    $("vehicleStateSub").textContent = state.locked ? "Ready for proximity key" : "Doors unlocked";
+    $("lockBadge").classList.toggle("unlocked", !state.locked);
+    $("lockGlyph").innerHTML = state.locked
+      ? '<rect x="4" y="11" width="16" height="10" rx="2.5"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path>'
+      : '<rect x="4" y="11" width="16" height="10" rx="2.5"></rect><path d="M8 11V7a4 4 0 0 1 7.5-1.9"></path>';
+
+    if (state.mode === "sta") {
+      $("connDot").classList.remove("ap");
+      $("connText").textContent = `LAN • ${state.lanHost}`;
+    } else {
+      $("connDot").classList.add("ap");
+      const m = String(Math.floor(state.apRemaining / 60)).padStart(2, "0");
+      const s = String(state.apRemaining % 60).padStart(2, "0");
+      $("connText").textContent = `AP • ${m}:${s}`;
+      $("apTimerSub").textContent = `${m}:${s} remaining`;
+    }
+  }
+
+  function phoneSvg() {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>';
+  }
+
+  function watchSvg() {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="3"></rect><path d="M9 6V3h6v3M9 18v3h6v-3"></path></svg>';
+  }
+
+  function renderDevices() {
+    const irkCount = state.devices.filter((d) => d.type === "irk").length;
+    const passiveCount = state.devices.filter((d) => d.type === "passive").length;
+    $("pairedCountLabel").textContent = `Paired Devices • ${state.devices.length}/60`;
+    $("passiveSlotLabel").textContent = `Nearby Devices • ${passiveCount}/30 Slots`;
+    $("irkSlotLabel").textContent = `Bonded Phones • ${irkCount}/30 Slots`;
+
+    const list = $("deviceList");
+    if (!state.devices.length) {
+      list.innerHTML = '<div class="empty-state"><strong>No Paired Devices</strong><span>Tap + Pair to add a watch, beacon, or bonded phone.</span></div>';
+      return;
+    }
+
+    list.innerHTML = state.devices.map((d) => {
+      const isIrk = d.type === "irk";
+      const rssiText = d.rssi != null ? `${d.rssi} dBm` : "-- dBm";
+      const inRange = d.enabled !== false && d.rssi != null && d.rssi >= state.unlockDbm;
+      return `
+        <button class="device-row ${d.enabled === false ? "disabled" : ""}" type="button" data-id="${d.id}">
+          <div class="dev-icon ${isIrk ? "" : "passive"}">${isIrk ? phoneSvg() : watchSvg()}</div>
+          <div class="dev-main">
+            <div class="dev-name">${escapeHtml(d.name)}</div>
+            <div class="dev-meta">
+              <span class="tag ${isIrk ? "" : "passive"}">${isIrk ? "IRK" : "Passive"}</span>
+              ${d.enabled === false ? '<span class="tag off">Disabled</span>' : ""}
+              <span class="num">${escapeHtml(d.identifier)}</span>
+            </div>
+          </div>
+          <div class="dev-right">
+            <span class="rssi-pill num ${inRange ? "active" : ""}">${rssiText}</span>
+            <svg class="chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          </div>
+        </button>`;
+    }).join("");
+
+    list.querySelectorAll(".device-row").forEach((row) => {
+      row.addEventListener("click", () => openDetailSheet(row.dataset.id));
+    });
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  /* Manual Relay Controls */
+  $("btnUnlock").addEventListener("click", async () => {
+    try {
+      await api("/api/unlock", { method: "POST" });
+      state.locked = false;
+      renderStatus();
+      showToast("Unlock pulse sent (400 ms)");
+    } catch {
+      showToast("Controller unreachable");
+    }
+  });
+
+  $("btnLock").addEventListener("click", async () => {
+    try {
+      await api("/api/lock", { method: "POST" });
+      state.locked = true;
+      renderStatus();
+      showToast("Lock pulse sent (400 ms)");
+    } catch {
+      showToast("Controller unreachable");
+    }
+  });
+
+  /* Sheets Management */
+  function openSheet(sheetEl) {
+    $("sheetBackdrop").classList.add("open");
+    sheetEl.classList.add("open");
+  }
+
+  function closeAllSheets() {
+    $("sheetBackdrop").classList.remove("open");
+    $("pairSheet").classList.remove("open");
+    $("detailSheet").classList.remove("open");
+    state.deleteArmed = false;
+    $("deleteDeviceBtn").classList.remove("armed");
+    $("deleteDeviceBtn").textContent = "Remove Device";
+  }
+
+  $("sheetBackdrop").addEventListener("click", closeAllSheets);
+  $("closePairBtn").addEventListener("click", closeAllSheets);
+  $("closeDetailBtn").addEventListener("click", closeAllSheets);
+
+  /* + Pair Sheet Tabs & Enrollment */
+  $("openPairBtn").addEventListener("click", () => {
+    setPairTab("watch");
+    openSheet($("pairSheet"));
+  });
+
+  function setPairTab(tab) {
+    const isWatch = tab === "watch";
+    $("pairTabWatch").classList.toggle("active", isWatch);
+    $("pairTabWatch").setAttribute("aria-selected", String(isWatch));
+    $("pairTabPhone").classList.toggle("active", !isWatch);
+    $("pairTabPhone").setAttribute("aria-selected", String(!isWatch));
+    $("paneWatch").hidden = !isWatch;
+    $("panePhone").hidden = isWatch;
+  }
+
+  $("pairTabWatch").addEventListener("click", () => setPairTab("watch"));
+  $("pairTabPhone").addEventListener("click", () => setPairTab("phone"));
+
+  /* Refresh Nearby Passive BLE Devices */
+  $("refreshBleBtn").addEventListener("click", async () => {
+    const icon = $("refreshBleIcon");
+    icon.classList.add("spinning");
+    try {
+      const data = await api("/api/ble/scan");
+      const found = (data && data.devices) || [];
+      const box = $("nearbyBleList");
+      if (!found.length) {
+        box.innerHTML = '<div class="empty-state" style="padding: 18px 16px;"><span>No passive BLE advertisers detected nearby.</span></div>';
+      } else {
+        box.innerHTML = found.map((item) => `
+          <button class="scan-item" type="button" data-mac="${escapeHtml(item.mac)}" data-name="${escapeHtml(item.name || "")}">
+            <span>${escapeHtml(item.name || "BLE Device")} <small class="num" style="color:var(--text-secondary);">(${escapeHtml(item.mac)})</small></span>
+            <span class="num" style="color:var(--text-secondary);">${item.rssi} dBm</span>
+          </button>`).join("");
+        box.querySelectorAll(".scan-item").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            $("passiveMacInput").value = btn.dataset.mac;
+            if (btn.dataset.name && !$("passiveNameInput").value) {
+              $("passiveNameInput").value = btn.dataset.name;
+            }
+            validatePassiveForm();
+          });
+        });
+      }
+    } catch {
+      showToast("Unable to scan nearby devices");
+    } finally {
+      icon.classList.remove("spinning");
+    }
+  });
+
+  /* Auto-format & Validate Passive MAC */
+  function validatePassiveForm() {
+    const name = $("passiveNameInput").value.trim();
+    const mac = $("passiveMacInput").value.trim();
+    const validMac = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(mac);
+    $("addPassiveBtn").disabled = !(name.length > 0 && validMac);
+  }
+
+  $("passiveNameInput").addEventListener("input", validatePassiveForm);
+  $("passiveMacInput").addEventListener("input", (e) => {
+    const clean = e.target.value.replace(/[^0-9A-Fa-f]/g, "").slice(0, 12).toUpperCase();
+    e.target.value = clean.match(/.{1,2}/g)?.join(":") || "";
+    validatePassiveForm();
+  });
+
+  $("addPassiveBtn").addEventListener("click", async () => {
+    const name = $("passiveNameInput").value.trim();
+    const mac = $("passiveMacInput").value.trim().toUpperCase();
+    try {
+      const res = await api("/api/devices/passive", {
+        method: "POST",
+        body: JSON.stringify({ name, mac })
+      });
+      state.devices.push((res && res.device) || {
+        id: `passive-${Date.now()}`,
+        name,
+        type: "passive",
+        identifier: mac,
+        slot: state.devices.filter((d) => d.type === "passive").length + 1,
+        enabled: true,
+        rssi: null
+      });
+      $("passiveNameInput").value = "";
+      $("passiveMacInput").value = "";
+      validatePassiveForm();
+      renderDevices();
+      closeAllSheets();
+      showToast("Passive key saved");
+    } catch {
+      showToast("Failed to save passive key");
+    }
+  });
+
+  /* Phone IRK Pairing Reboot Handoff */
+  $("startIrkPairBtn").addEventListener("click", async () => {
+    const btn = $("startIrkPairBtn");
+    btn.disabled = true;
+    btn.textContent = "Rebooting into BLE Pairing…";
+    try {
+      await api("/api/pair/irk", { method: "POST" });
+      showToast("Open Settings → Bluetooth on your phone");
+    } catch {
+      btn.disabled = false;
+      btn.textContent = "Reboot into Pairing Mode (30s)";
+      showToast("Controller unreachable");
+    }
+  });
+
+  /* Device Detail Sheet */
+  function openDetailSheet(id) {
+    const dev = state.devices.find((d) => d.id === id);
+    if (!dev) return;
+    state.activeDeviceId = id;
+    state.deleteArmed = false;
+
+    const isIrk = dev.type === "irk";
+    $("detailHeroIcon").className = `hero-icon ${isIrk ? "" : "passive"}`;
+    $("detailHeroIcon").innerHTML = isIrk ? phoneSvg() : watchSvg();
+    $("detailTypeBadge").className = `tag ${isIrk ? "" : "passive"}`;
+    $("detailTypeBadge").textContent = isIrk ? "Bonded IRK" : "Passive BLE";
+
+    $("detailNameInput").value = dev.name;
+    $("detailEnableSwitch").checked = dev.enabled !== false;
+    $("detailAuthVal").textContent = isIrk ? "Bonded IRK (16-byte)" : "Passive BLE MAC";
+    $("detailIdLabel").textContent = isIrk ? "IRK Fingerprint" : "MAC Address";
+    $("detailIdVal").textContent = dev.identifier;
+    $("detailSlotVal").textContent = `${isIrk ? "IRK" : "Passive"} Slot ${dev.slot || 1} of 30`;
+    $("detailRssiVal").textContent = dev.rssi != null ? `${dev.rssi} dBm` : "-- dBm";
+    $("saveDetailBtn").disabled = true;
+
+    $("deleteDeviceBtn").classList.remove("armed");
+    $("deleteDeviceBtn").textContent = "Remove Device";
+    openSheet($("detailSheet"));
+  }
+
+  function checkDetailDirty() {
+    const dev = state.devices.find((d) => d.id === state.activeDeviceId);
+    if (!dev) return;
+    const nameChanged = $("detailNameInput").value.trim() !== dev.name && $("detailNameInput").value.trim().length > 0;
+    const enableChanged = $("detailEnableSwitch").checked !== (dev.enabled !== false);
+    $("saveDetailBtn").disabled = !(nameChanged || enableChanged);
+  }
+
+  $("detailNameInput").addEventListener("input", checkDetailDirty);
+  $("detailEnableSwitch").addEventListener("change", checkDetailDirty);
+
+  $("saveDetailBtn").addEventListener("click", async () => {
+    const dev = state.devices.find((d) => d.id === state.activeDeviceId);
+    if (!dev) return;
+    const name = $("detailNameInput").value.trim();
+    const enabled = $("detailEnableSwitch").checked;
+    try {
+      await api(`/api/devices/${encodeURIComponent(dev.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({ name, enabled })
+      });
+      dev.name = name;
+      dev.enabled = enabled;
+      renderDevices();
+      closeAllSheets();
+      showToast("Device updated");
+    } catch {
+      showToast("Failed to update device");
+    }
+  });
+
+  let deleteArmTimer = null;
+  $("deleteDeviceBtn").addEventListener("click", async () => {
+    const btn = $("deleteDeviceBtn");
+    if (!state.deleteArmed) {
+      state.deleteArmed = true;
+      btn.classList.add("armed");
+      btn.textContent = "Tap Again to Remove";
+      clearTimeout(deleteArmTimer);
+      deleteArmTimer = setTimeout(() => {
+        state.deleteArmed = false;
+        btn.classList.remove("armed");
+        btn.textContent = "Remove Device";
+      }, 4000);
+      return;
+    }
+
+    const id = state.activeDeviceId;
+    try {
+      await api(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+      state.devices = state.devices.filter((d) => d.id !== id);
+      renderDevices();
+      closeAllSheets();
+      showToast("Device removed");
+    } catch {
+      showToast("Failed to remove device");
+    }
+  });
+
+  /* Thresholds & Sensitivity (15 dB Hysteresis Enforcement) */
+  const MIN_GAP = 15;
+  function dbmToPct(dbm) {
+    return Math.max(0, Math.min(100, ((dbm + 100) / 60) * 100));
+  }
+
+  function updateSliderFill(slider, color) {
+    const min = Number(slider.min);
+    const max = Number(slider.max);
+    const pct = ((Number(slider.value) - min) / (max - min)) * 100;
+    slider.style.background = `linear-gradient(90deg, ${color} ${pct}%, var(--card-tertiary) ${pct}%)`;
+  }
+
+  function renderThresholds() {
+    const uPct = dbmToPct(state.unlockDbm);
+    const lPct = dbmToPct(state.lockDbm);
+    const gap = state.unlockDbm - state.lockDbm;
+
+    $("threshSummary").textContent = `${state.unlockDbm} / ${state.lockDbm} dBm · ${state.lockDelay}s`;
+    $("unlockPill").textContent = `Unlock ${state.unlockDbm}`;
+    $("lockPill").textContent = `Lock ${state.lockDbm}`;
+    $("unlockPill").style.left = `${Math.max(12, Math.min(88, uPct))}%`;
+    $("lockPill").style.left = `${Math.max(12, Math.min(88, lPct))}%`;
+    $("unlockTick").style.left = `${uPct}%`;
+    $("lockTick").style.left = `${lPct}%`;
+    $("rangeFill").style.left = `${lPct}%`;
+    $("rangeFill").style.right = `${100 - uPct}%`;
+    $("gapLabel").textContent = `${gap} dB gap`;
+
+    $("unlockValLabel").textContent = `${state.unlockDbm} dBm`;
+    $("lockValLabel").textContent = `${state.lockDbm} dBm`;
+    $("unlockSlider").value = state.unlockDbm;
+    $("lockSlider").value = state.lockDbm;
+    updateSliderFill($("unlockSlider"), "var(--green)");
+    updateSliderFill($("lockSlider"), "var(--amber)");
+
+    $("delayValLabel").textContent = `${state.lockDelay}s`;
+    document.querySelectorAll("[data-delay]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.delay) === state.lockDelay);
+    });
+    $("adaptiveSwitch").checked = state.adaptiveScan;
+  }
+
+  function setUnlockDbm(val) {
+    state.unlockDbm = Math.max(-85, Math.min(-40, val));
+    if (state.unlockDbm - state.lockDbm < MIN_GAP) {
+      state.lockDbm = state.unlockDbm - MIN_GAP;
+    }
+    renderThresholds();
+    renderDevices();
+    saveThresholds();
+  }
+
+  function setLockDbm(val) {
+    state.lockDbm = Math.max(-100, Math.min(-55, val));
+    if (state.unlockDbm - state.lockDbm < MIN_GAP) {
+      state.unlockDbm = state.lockDbm + MIN_GAP;
+    }
+    renderThresholds();
+    renderDevices();
+    saveThresholds();
+  }
+
+  let saveThreshTimer = null;
+  function saveThresholds() {
+    clearTimeout(saveThreshTimer);
+    saveThreshTimer = setTimeout(async () => {
+      try {
+        await api("/api/settings", {
+          method: "POST",
+          body: JSON.stringify({
+            unlock_dbm: state.unlockDbm,
+            lock_dbm: state.lockDbm,
+            lock_delay: state.lockDelay,
+            adaptive_scan: state.adaptiveScan
+          })
+        });
+        $("saveStateLabel").textContent = "Saved to flash";
+      } catch {
+        $("saveStateLabel").textContent = "Enforces 15 dB hysteresis gap.";
+      }
+    }, 300);
+  }
+
+  $("unlockSlider").addEventListener("input", (e) => setUnlockDbm(Number(e.target.value)));
+  $("lockSlider").addEventListener("input", (e) => setLockDbm(Number(e.target.value)));
+  $("unlockMinus").addEventListener("click", () => setUnlockDbm(state.unlockDbm - 1));
+  $("unlockPlus").addEventListener("click", () => setUnlockDbm(state.unlockDbm + 1));
+  $("lockMinus").addEventListener("click", () => setLockDbm(state.lockDbm - 1));
+  $("lockPlus").addEventListener("click", () => setLockDbm(state.lockDbm + 1));
+
+  document.querySelectorAll("[data-delay]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.lockDelay = Number(btn.dataset.delay);
+      renderThresholds();
+      saveThresholds();
+    });
+  });
+
+  $("adaptiveSwitch").addEventListener("change", (e) => {
+    state.adaptiveScan = e.target.checked;
+    saveThresholds();
+  });
+
+  $("resetThreshBtn").addEventListener("click", () => {
+    state.unlockDbm = -70;
+    state.lockDbm = -85;
+    state.lockDelay = 15;
+    state.adaptiveScan = true;
+    renderThresholds();
+    renderDevices();
+    saveThresholds();
+    showToast("Thresholds reset");
+  });
+
+  /* 3-Second RSSI Measurement */
+  $("measureBtn").addEventListener("click", async () => {
+    const btn = $("measureBtn");
+    btn.disabled = true;
+    $("measureBtnText").textContent = "Sampling (3s)…";
+    try {
+      const res = await api("/api/rssi/measure", { method: "POST" });
+      if (res && typeof res.rssi === "number") {
+        state.measuredDbm = res.rssi;
+        $("liveRssiVal").textContent = `${res.rssi} dBm`;
+        $("lastDetectedLabel").textContent = `Last detected: ${res.name || "Paired key"}`;
+        $("setUnlockHereBtn").disabled = false;
+        $("setLockHereBtn").disabled = false;
+      } else {
+        showToast("No active key signal detected");
+      }
+    } catch {
+      showToast("Unable to measure RSSI");
+    } finally {
+      btn.disabled = false;
+      $("measureBtnText").textContent = "Measure";
+    }
+  });
+
+  $("setUnlockHereBtn").addEventListener("click", () => {
+    if (state.measuredDbm == null) return;
+    setUnlockDbm(state.measuredDbm);
+    showToast(`Unlock set to ${state.unlockDbm} dBm`);
+  });
+
+  $("setLockHereBtn").addEventListener("click", () => {
+    if (state.measuredDbm == null) return;
+    setLockDbm(state.measuredDbm);
+    showToast(`Lock set to ${state.lockDbm} dBm`);
+  });
+
+  /* Wi-Fi Settings (STA & SoftAP) */
+  $("toggleStaPass").addEventListener("click", () => {
+    const inp = $("staPass");
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    $("toggleStaPass").textContent = show ? "Hide" : "Show";
+  });
+
+  $("toggleApPass").addEventListener("click", () => {
+    const inp = $("apPass");
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    $("toggleApPass").textContent = show ? "Hide" : "Show";
+  });
+
+  $("scanWifiBtn").addEventListener("click", async () => {
+    const icon = $("scanWifiIcon");
+    icon.classList.add("spinning");
+    try {
+      const data = await api("/api/wifi/scan");
+      const nets = (data && data.networks) || [];
+      const box = $("wifiScanResults");
+      box.hidden = false;
+      if (!nets.length) {
+        box.innerHTML = '<div class="scan-item" style="cursor:default; color:var(--text-secondary);">No 2.4 GHz networks found</div>';
+      } else {
+        box.innerHTML = nets.map((n) => `
+          <button class="scan-item" type="button" data-ssid="${escapeHtml(n.ssid)}">
+            <span>${escapeHtml(n.ssid)}</span>
+            <span class="num" style="color:var(--text-secondary);">${n.rssi} dBm</span>
+          </button>`).join("");
+        box.querySelectorAll(".scan-item[data-ssid]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            $("staSsid").value = btn.dataset.ssid;
+            box.hidden = true;
+          });
+        });
+      }
+    } catch {
+      showToast("Wi-Fi scan unavailable");
+    } finally {
+      icon.classList.remove("spinning");
+    }
+  });
+
+  $("saveStaBtn").addEventListener("click", async () => {
+    const enabled = $("staEnableSwitch").checked;
+    const ssid = $("staSsid").value.trim();
+    const password = $("staPass").value;
+    if (enabled && !ssid) {
+      showToast("Enter a router SSID");
+      return;
+    }
+    try {
+      await api("/api/wifi/sta", {
+        method: "POST",
+        body: JSON.stringify({ enabled, ssid, password })
+      });
+      showToast(enabled ? "Router credentials saved" : "Router mode disabled");
+    } catch {
+      showToast("Failed to save router settings");
+    }
+  });
+
+  $("saveApBtn").addEventListener("click", async () => {
+    const ssid = $("apSsid").value.trim();
+    const password = $("apPass").value;
+    if (ssid.length < 1 || ssid.length > 32) {
+      showToast("Hotspot name must be 1–32 chars");
+      return;
+    }
+    if (password.length > 0 && (password.length < 8 || password.length > 63)) {
+      showToast("WPA2 password must be 8–63 chars");
+      return;
+    }
+    try {
+      await api("/api/wifi/ap", {
+        method: "POST",
+        body: JSON.stringify({ ssid, password })
+      });
+      showToast("Hotspot settings saved");
+    } catch {
+      showToast("Failed to save hotspot settings");
+    }
+  });
+
+  /* AP Extend & Signed OTA Update */
+  $("extendApBtn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/ap/extend", { method: "POST" });
+      state.apRemaining = (res && res.ap_remaining) || state.apRemaining + 180;
+      renderStatus();
+      showToast("AP session extended +3m");
+    } catch {
+      showToast("Failed to extend AP session");
+    }
+  });
+
+  let selectedOtaFile = null;
+  $("chooseOtaBtn").addEventListener("click", () => $("otaFileInput").click());
+  $("otaFileInput").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    selectedOtaFile = file;
+    $("otaFileName").textContent = file.name;
+    $("otaFileMeta").textContent = `${(file.size / 1024).toFixed(1)} KB • ECDSA P-256`;
+    $("installOtaBtn").disabled = false;
+  });
+
+  $("installOtaBtn").addEventListener("click", () => {
+    if (!selectedOtaFile) return;
+    $("installOtaBtn").disabled = true;
+    $("chooseOtaBtn").disabled = true;
+    $("otaProgressWrap").hidden = false;
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/ota", true);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      const pct = Math.round((e.loaded / e.total) * 100);
+      $("otaProgressFill").style.width = `${pct}%`;
+      $("otaProgressPct").textContent = `${pct}%`;
+      $("otaProgressLabel").textContent = pct < 100 ? "Uploading & verifying…" : "Rebooting…";
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        $("otaProgressLabel").textContent = "Update verified • Rebooting";
+        showToast("Firmware installed");
+      } else {
+        $("otaProgressLabel").textContent = "Signature or flash error";
+        $("installOtaBtn").disabled = false;
+        $("chooseOtaBtn").disabled = false;
+        showToast("OTA verification failed");
+      }
+    };
+
+    xhr.onerror = () => {
+      $("otaProgressLabel").textContent = "Upload interrupted";
+      $("installOtaBtn").disabled = false;
+      $("chooseOtaBtn").disabled = false;
+      showToast("Connection lost during OTA");
+    };
+
+    xhr.send(selectedOtaFile);
+  });
+
+  /* Two-Step Restart & Exit AP Mode */
+  let rebootTimer = null;
+  $("rebootBtn").addEventListener("click", async () => {
+    const btn = $("rebootBtn");
+    if (!state.rebootArmed) {
+      state.rebootArmed = true;
+      btn.classList.add("armed");
+      btn.textContent = "Tap Again to Restart";
+      clearTimeout(rebootTimer);
+      rebootTimer = setTimeout(() => {
+        state.rebootArmed = false;
+        btn.classList.remove("armed");
+        btn.textContent = "Restart & Exit AP Mode";
+      }, 4000);
+      return;
+    }
+    try {
+      await api("/api/reboot", { method: "POST" });
+      btn.disabled = true;
+      btn.textContent = "Restarting Controller…";
+      showToast("Restarting into BLE mode");
+    } catch {
+      showToast("Controller unreachable");
+    }
+  });
+
+  /* Initial State Hydrate from Firmware */
+  async function loadInitialState() {
+    renderStatus();
+    renderDevices();
+    renderThresholds();
+    try {
+      const data = await api("/api/status");
+      if (!data) return;
+      if (typeof data.locked === "boolean") state.locked = data.locked;
+      if (data.mode) state.mode = data.mode;
+      if (typeof data.ap_remaining === "number") state.apRemaining = data.ap_remaining;
+      if (data.lan_host) state.lanHost = data.lan_host;
+      if (Array.isArray(data.devices)) state.devices = data.devices;
+      if (typeof data.unlock_dbm === "number") state.unlockDbm = data.unlock_dbm;
+      if (typeof data.lock_dbm === "number") state.lockDbm = data.lock_dbm;
+      if (typeof data.lock_delay === "number") state.lockDelay = data.lock_delay;
+      if (typeof data.adaptive_scan === "boolean") state.adaptiveScan = data.adaptive_scan;
+      if (data.fw_version) $("fwVersionVal").textContent = data.fw_version;
+      if (data.fw_slot) $("fwSlotVal").textContent = data.fw_slot;
+      if (data.sta_enabled != null) $("staEnableSwitch").checked = Boolean(data.sta_enabled);
+      if (data.sta_ssid) $("staSsid").value = data.sta_ssid;
+      if (data.sta_status) $("staStatusSub").textContent = data.sta_status;
+      if (data.ap_ssid) $("apSsid").value = data.ap_ssid;
+
+      renderStatus();
+      renderDevices();
+      renderThresholds();
+    } catch {
+      /* Standalone / offline fallback uses clean initial defaults */
+    }
+  }
+
+  loadInitialState();
+})();
+</script>
+</body>
+</html>
