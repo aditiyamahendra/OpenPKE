@@ -1,0 +1,47 @@
+name: Build and Release Firmware
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build ESP32-C3 Binary
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: riscv32imc-unknown-none-elf
+          components: rust-src
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install espflash
+        uses: taiki-e/install-action@v2
+        with:
+          tool: espflash
+
+      - name: Build release ELF
+        run: cargo build --release
+
+      - name: Export ESP32-C3 .bin image
+        run: |
+          espflash save-image --chip esp32c3 \
+            target/riscv32imc-unknown-none-elf/release/openpke \
+            "openpke-${GITHUB_REF_NAME}.bin"
+
+      - name: Create GitHub Release and attach .bin
+        uses: softprops/action-gh-release@v2
+        with:
+          files: openpke-${{ github.ref_name }}.bin
+          generate_release_notes: true
