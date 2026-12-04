@@ -8,6 +8,8 @@ pub mod storage;
 pub mod wifi_portal;
 
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+static PAIRING_ACTIVE: AtomicBool = AtomicBool::new(false);
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
@@ -40,6 +42,17 @@ static mut RTC_BOOT_CMD: u32 = 0;
 pub fn set_next_boot_cmd(cmd: u8) {
     unsafe {
         RTC_BOOT_CMD = 0x4F50_4B00 | (cmd as u32);
+    }
+}
+
+pub fn peek_boot_cmd() -> u8 {
+    unsafe {
+        let val = RTC_BOOT_CMD;
+        if (val & 0xFFFF_FF00) == 0x4F50_4B00 {
+            (val & 0xFF) as u8
+        } else {
+            0
+        }
     }
 }
 
@@ -94,7 +107,7 @@ struct PkeScanHandler<'a> {
 
 impl EventHandler for PkeScanHandler<'_> {
     fn on_adv_reports(&self, mut reports: bt_hci::param::LeAdvReportsIter) {
-        let mut rt = self.cache.borrow_mut();
+        let Ok(mut rt) = self.cache.try_borrow_mut() else { return; };
         while let Some(Ok(report)) = reports.next() {
             let Ok(addr): Result<[u8; 6], _> = report.addr.raw().try_into() else { continue; };
             let rssi = report.rssi;
@@ -105,8 +118,10 @@ impl EventHandler for PkeScanHandler<'_> {
                 engine,
             } = &mut *rt;
 
-            if let Some(dev_name) = KeylessEngine::match_device(&addr, irks, passive_keys) {
-                let act = engine.on_authorized_seen(rssi, settings);
+            if let Some((dev_name, is_passive)) =
+                engine.match_device_cached(&addr, irks, passive_keys)
+            {
+                let act = engine.on_authorized_seen(rssi, is_passive, settings);
                 if act != RelayAction::None {
                     info!("Matched '{}' (RSSI {} dBm) -> {:?}", dev_name, rssi, act);
                     self.relay_signal.signal(act);
@@ -120,12 +135,17 @@ impl EventHandler for PkeScanHandler<'_> {
 async fn main(_spawner: Spawner) {
     esp_println::logger::init_logger(log::LevelFilter::Info);
 
-    // Boot in 80 MHz power-saving mode for BLE keyless operation
-    let config = esp_hal::Config::default().with_cpu_clock(CpuClock::_160MHz);
+    // Boot in 80 MHz power-saving mode for BLE PKE; use 160 MHz when entering Wi-Fi Dashboard Mode
+    let boot_clk = if peek_boot_cmd() == 1 {
+        CpuClock::_160MHz
+    } else {
+        CpuClock::_80MHz
+    };
+    let config = esp_hal::Config::default().with_cpu_clock(boot_clk);
     let peripherals = esp_hal::init(config);
 
     // 72 KB heap reserved for esp-radio controller blobs
-    esp_alloc::heap_allocator!(size: 96 * 1024);
+    esp_alloc::heap_allocator!(size: 136 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     let sw_int = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
@@ -152,6 +172,22 @@ async fn main(_spawner: Spawner) {
 
     let mut store = OpenPkeStore::new(FlashStorage::new(peripherals.FLASH));
     store.load_all().await;
+
+    // C7: 3-boot OTA rollback guard
+    if store.flags.ota_pend {
+        store.flags.bt_try = store.flags.bt_try.saturating_add(1);
+        if store.flags.bt_try > 3 {
+            warn!("OTA trial failed {} boots -> rolling back to previous slot!", store.flags.bt_try);
+            let _ = wifi_portal::rollback_ota_slot();
+            store.flags.ota_pend = false;
+            store.flags.bt_try = 0;
+            store.save_flags().await;
+            software_reset();
+        } else {
+            info!("OTA trial boot {}/3 (will confirm after 60s uptime)", store.flags.bt_try);
+            store.save_flags().await;
+        }
+    }
 
     let _trng_source = TrngSource::new(peripherals.RNG, peripherals.ADC1);
     let mut trng = Trng::try_new().expect("Failed to initialize TRNG");
@@ -180,8 +216,9 @@ async fn main(_spawner: Spawner) {
         .await;
     }
 
-    // Open a 30s pairing window on boot ONLY when requested via the web dashboard
-    let mut initial_pair_window = boot_cmd == 2 || store.flags.pair_req;
+    // Open pairing window on boot if requested via dashboard OR if zero keys are stored yet
+    let mut initial_pair_window =
+        boot_cmd == 2 || store.flags.pair_req || store.total_active_keys() == 0;
     if store.flags.pair_req {
         store.flags.pair_req = false;
         store.save_flags().await;
@@ -237,19 +274,54 @@ async fn main(_spawner: Spawner) {
         relay_signal: &relay_signal,
     };
 
-    // Task 1: BLE Host Runner + Passive Scan Enable
+    // Task 1: BLE Host Runner + Adaptive Fast/Eco Passive Scan
     let mut scanner = Scanner::new(central);
     let ble_runner = async {
-        let mut scan_config = ScanConfig::default();
-        scan_config.active = false;
-        scan_config.interval = Duration::from_millis(120);
-        scan_config.window = Duration::from_millis(80);
+        let mut fast_cfg = ScanConfig::default();
+        fast_cfg.active = false;
+        fast_cfg.interval = Duration::from_millis(100);
+        fast_cfg.window = Duration::from_millis(95);
+
+        let mut eco_cfg = ScanConfig::default();
+        eco_cfg.active = false;
+        eco_cfg.interval = Duration::from_millis(500);
+        eco_cfg.window = Duration::from_millis(120);
 
         info!("PKE Observer active — scanning for authorized IRK phones & fobs...");
         let scan_refresher = async {
             loop {
-                let _session = scanner.scan(&scan_config).await;
-                Timer::after(Duration::from_secs(2)).await;
+                if PAIRING_ACTIVE.load(Ordering::Relaxed) {
+                    Timer::after(Duration::from_millis(100)).await;
+                    continue;
+                }
+                let want_fast = runtime_cache
+                    .try_borrow()
+                    .map(|rt| rt.engine.wants_fast_scan())
+                    .unwrap_or(true);
+                let cfg = if want_fast { &fast_cfg } else { &eco_cfg };
+                {
+                    let Ok(_session) = scanner.scan(cfg).await else {
+                        Timer::after(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    let started = Instant::now();
+                    while Instant::now().duration_since(started) < Duration::from_millis(1500) {
+                        Timer::after(Duration::from_millis(100)).await;
+                        if PAIRING_ACTIVE.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let still_fast = runtime_cache
+                            .try_borrow()
+                            .map(|rt| rt.engine.wants_fast_scan())
+                            .unwrap_or(true);
+                        if still_fast != want_fast {
+                            break;
+                        }
+                    }
+                }
+                if PAIRING_ACTIVE.load(Ordering::Relaxed) {
+                    Timer::after(Duration::from_millis(50)).await;
+                }
             }
         };
         let host_loop = async {
@@ -262,26 +334,30 @@ async fn main(_spawner: Spawner) {
         embassy_futures::join::join(scan_refresher, host_loop).await;
     };
 
-    // Task 2: Relay Pulse Actuator (400ms active-LOW pulses on GPIO 4 / GPIO 5)
+    // Task 2: Relay Pulse Actuator (400ms active-LOW pulses + mutual-exclusion & 150ms dead-time)
     let relay_task = async {
         loop {
             let action = relay_signal.wait().await;
             match action {
                 RelayAction::Unlock => {
+                    lock_relay.set_high();
                     info!("ACTION >>> UNLOCK (GPIO 5 LOW 400ms)");
                     unlock_relay.set_low();
                     status_led.set_low();
                     Timer::after(Duration::from_millis(400)).await;
                     unlock_relay.set_high();
                     status_led.set_high();
+                    Timer::after(Duration::from_millis(150)).await;
                 }
                 RelayAction::Lock => {
+                    unlock_relay.set_high();
                     info!("ACTION >>> LOCK (GPIO 4 LOW 400ms)");
                     lock_relay.set_low();
                     status_led.set_low();
                     Timer::after(Duration::from_millis(400)).await;
                     lock_relay.set_high();
                     status_led.set_high();
+                    Timer::after(Duration::from_millis(150)).await;
                 }
                 RelayAction::None => {}
             }
@@ -306,7 +382,7 @@ async fn main(_spawner: Spawner) {
 
         let mut scan_data = [0u8; 31];
         let scan_len = AdStructure::encode_slice(
-            &[AdStructure::CompleteLocalName(b"OpenPKE-Keyless")],
+            &[AdStructure::CompleteLocalName(b"OpenPKE Tracker")],
             &mut scan_data,
         )
         .expect("Failed to encode SCAN_RSP data");
@@ -321,80 +397,135 @@ async fn main(_spawner: Spawner) {
             } else {
                 pair_signal.wait().await;
             }
-            info!("Pairing window OPEN for 30s — tap 'OpenPKE-Keyless' in iOS Bluetooth...");
+            PAIRING_ACTIVE.store(true, Ordering::Relaxed);
+            Timer::after(Duration::from_millis(250)).await;
 
-            let adv_fut = peripheral.advertise(
-                &adv_params,
-                Advertisement::ConnectableScannableUndirected {
-                    adv_data: &adv_data[..adv_len],
-                    scan_data: &scan_data[..scan_len],
-                },
-            );
+            let is_virgin_unit = store_mutex.lock().await.total_active_keys() == 0;
+            if is_virgin_unit {
+                info!("No keys stored — Pairing window OPEN until first device pairs...");
+            } else {
+                info!("Pairing window OPEN for 30s — tap 'OpenPKE Tracker' in iOS Bluetooth...");
+            }
 
-            match embassy_futures::select::select(adv_fut, Timer::after(Duration::from_secs(30)))
+            let adv_and_accept = async {
+                let advertiser = peripheral
+                    .advertise(
+                        &adv_params,
+                        Advertisement::ConnectableScannableUndirected {
+                            adv_data: &adv_data[..adv_len],
+                            scan_data: &scan_data[..scan_len],
+                        },
+                    )
+                    .await
+                    .ok()?;
+                advertiser.accept().await.ok()
+            };
+
+            let accepted = if is_virgin_unit {
+                adv_and_accept.await
+            } else {
+                match embassy_futures::select::select(
+                    adv_and_accept,
+                    Timer::after(Duration::from_secs(30)),
+                )
                 .await
-            {
-                embassy_futures::select::Either::First(Ok(advertiser)) => {
-                    if let Ok(raw_conn) = advertiser.accept().await {
-                        if let Ok(conn) = raw_conn.with_attribute_server(&server) {
-                            info!("Central connected! Requesting Just Works bonding...");
-                            let _ = conn.raw().set_bondable(true);
-                            let _ = conn.raw().request_security();
+                {
+                    embassy_futures::select::Either::First(Some(raw_conn)) => Some(raw_conn),
+                    _ => {
+                        info!("Pairing window closed (30s timeout).");
+                        None
+                    }
+                }
+            };
 
-                            loop {
-                                match conn.next().await {
-                                    GattConnectionEvent::Disconnected { .. } => break,
-                                    GattConnectionEvent::PairingComplete { bond, .. } => {
-                                        if let Some(bond_info) = bond {
-                                            if let Some(irk) = bond_info.identity.irk {
-                                                let irk_bytes = irk.0.to_le_bytes();
-                                                let mut dev = IrkDevice::empty();
-                                                dev.active = true;
-                                                dev.irk = irk_bytes;
-                                                dev.identity_addr.copy_from_slice(
-                                                    bond_info.identity.bd_addr.raw(),
-                                                );
-                                                dev.addr_type = if bond_info.identity.bd_addr.raw()[5] >= 0xC0 { 1 } else { 0 };
-                                                dev.set_name("iPhone");
-                                                let mut st = store_mutex.lock().await;
-                                                if let Some(slot) = st.upsert_irk(dev).await {
-                                                    runtime_cache.borrow_mut().irks = st.irks;
-                                                    info!("Saved IRK to flash slot {}!", slot);
-                                                }
-                                            }
-                                            let _ = stack.remove_bond_information(bond_info.identity);
+            if let Some(raw_conn) = accepted {
+                if let Ok(conn) = raw_conn.with_attribute_server(&server) {
+                    info!("Central connected! Requesting Just Works bonding (15s timeout)...");
+                    let _ = conn.raw().set_bondable(true);
+                    let _ = conn.raw().request_security();
+                    let conn_deadline = Instant::now() + Duration::from_secs(15);
+
+                    loop {
+                        let now = Instant::now();
+                        if now >= conn_deadline {
+                            warn!("Pairing connection timed out after 15s.");
+                            break;
+                        }
+                        match embassy_futures::select::select(
+                            conn.next(),
+                            Timer::after(conn_deadline - now),
+                        )
+                        .await
+                        {
+                            embassy_futures::select::Either::Second(_) => {
+                                warn!("Pairing connection timed out after 15s.");
+                                break;
+                            }
+                            embassy_futures::select::Either::First(GattConnectionEvent::Disconnected { .. }) => break,
+                            embassy_futures::select::Either::First(GattConnectionEvent::PairingComplete { bond, .. }) => {
+                                if let Some(bond_info) = bond {
+                                    if let Some(irk) = bond_info.identity.irk {
+                                        let irk_bytes = irk.0.to_le_bytes();
+                                        let mut dev = IrkDevice::empty();
+                                        dev.active = true;
+                                        dev.irk = irk_bytes;
+                                        dev.identity_addr.copy_from_slice(
+                                            bond_info.identity.bd_addr.raw(),
+                                        );
+                                        dev.addr_type = if bond_info.identity.bd_addr.raw()[5] >= 0xC0 { 1 } else { 0 };
+                                        dev.set_name("iPhone");
+                                        let mut st = store_mutex.lock().await;
+                                        if let Some(slot) = st.upsert_irk(dev).await {
+                                            runtime_cache.borrow_mut().irks = st.irks;
+                                            info!("Saved IRK to flash slot {}!", slot);
                                         }
                                     }
-                                    GattConnectionEvent::Gatt { event } => {
-                                        if let Ok(reply) = event.accept() {
-                                            reply.send().await;
-                                        }
-                                    }
-                                    _ => {}
+                                    let _ = stack.remove_bond_information(bond_info.identity);
+                                    PAIRING_ACTIVE.store(false, Ordering::Relaxed);
+                                    runtime_cache.borrow_mut().engine.last_activity = Instant::now();
+                                    info!("Pairing complete — proximity scan active immediately");
+                                    break;
                                 }
                             }
+                            embassy_futures::select::Either::First(GattConnectionEvent::Gatt { event }) => {
+                                if let Ok(reply) = event.accept() {
+                                    reply.send().await;
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
-                _ => {
-                    info!("Pairing window closed (30s timeout).");
-                }
             }
+            PAIRING_ACTIVE.store(false, Ordering::Relaxed);
+            runtime_cache.borrow_mut().engine.last_activity = Instant::now();
         }
     };
 
-    // Task 4: Housekeeping (Auto-Lock Hysteresis, GPIO 9 Button, Watchdog Feed)
+    // Task 4: Housekeeping (1s Auto-Lock Evaluation, GPIO 9 Button, OTA Confirm, Watchdog)
     let housekeeping_task = async {
         let mut press_start: Option<Instant> = None;
+        let mut last_tick = Instant::now();
+        let boot_at = Instant::now();
+        let mut ota_confirm_pending = store_mutex.lock().await.flags.ota_pend;
         loop {
             Timer::after(Duration::from_millis(50)).await;
             wdt.feed();
 
-            // Check GPIO 9 button (active LOW): hold 3s to enter Wi-Fi Dashboard Mode
+            if ota_confirm_pending && Instant::now().duration_since(boot_at) >= Duration::from_secs(60) {
+                ota_confirm_pending = false;
+                let mut st = store_mutex.lock().await;
+                st.flags.ota_pend = false;
+                st.flags.bt_try = 0;
+                st.save_flags().await;
+                info!("OTA firmware confirmed stable after 60s");
+            }
+
+            // Check GPIO 9 button (active LOW): hold 1s to enter Wi-Fi Dashboard Mode (matches C++)
             if mode_btn.is_low() {
                 let start = *press_start.get_or_insert_with(Instant::now);
-                if Instant::now().duration_since(start) >= Duration::from_secs(3) {
-                    info!("GPIO 9 held 3s -> Switching to Wi-Fi Dashboard Mode & rebooting...");
+                if Instant::now().duration_since(start) >= Duration::from_secs(1) {
+                    info!("GPIO 9 held 1s -> Switching to Wi-Fi Dashboard Mode & rebooting...");
                     set_next_boot_cmd(1);
                     software_reset();
                 }
@@ -402,16 +533,21 @@ async fn main(_spawner: Spawner) {
                 press_start = None;
             }
 
-            // Auto-lock hysteresis check
-            let lock_act = {
-                let mut rt = runtime_cache.borrow_mut();
-                let PkeRuntimeCache {
-                    settings, engine, ..
-                } = &mut *rt;
-                engine.tick(settings)
-            };
-            if lock_act != RelayAction::None {
-                relay_signal.signal(lock_act);
+            // 1-second proximity & auto-lock hysteresis evaluation (matches C++ 1s scan loop)
+            if Instant::now().duration_since(last_tick) >= Duration::from_secs(1) {
+                last_tick = Instant::now();
+                if !PAIRING_ACTIVE.load(Ordering::Relaxed) {
+                    let lock_act = {
+                        let mut rt = runtime_cache.borrow_mut();
+                        let PkeRuntimeCache {
+                            settings, engine, ..
+                        } = &mut *rt;
+                        engine.tick(settings)
+                    };
+                    if lock_act != RelayAction::None {
+                        relay_signal.signal(lock_act);
+                    }
+                }
             }
         }
     };

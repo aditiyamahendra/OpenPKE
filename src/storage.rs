@@ -23,6 +23,7 @@ const KEY_PASSIVE_BASE: u16 = 0x0200; // 0x0200..0x021D (0..29)
 #[repr(C)]
 pub struct IrkDevice {
     pub active: bool,
+    pub enabled: bool,
     pub irk: [u8; 16],
     pub identity_addr: [u8; 6],
     pub addr_type: u8,
@@ -34,6 +35,7 @@ impl IrkDevice {
     pub const fn empty() -> Self {
         Self {
             active: false,
+            enabled: true,
             irk: [0; 16],
             identity_addr: [0; 6],
             addr_type: 0,
@@ -54,14 +56,15 @@ impl IrkDevice {
         core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("Phone")
     }
 
-    fn to_bytes(&self) -> [u8; 49] {
-        let mut buf = [0u8; 49];
+    fn to_bytes(&self) -> [u8; 50] {
+        let mut buf = [0u8; 50];
         buf[0] = self.active as u8;
         buf[1..17].copy_from_slice(&self.irk);
         buf[17..23].copy_from_slice(&self.identity_addr);
         buf[23] = self.addr_type;
         buf[24..48].copy_from_slice(&self.name);
         buf[48] = self.name_len;
+        buf[49] = self.enabled as u8;
         buf
     }
 
@@ -76,6 +79,10 @@ impl IrkDevice {
         d.addr_type = buf[23];
         d.name.copy_from_slice(&buf[24..48]);
         d.name_len = buf[48].min(24);
+        d.enabled = if buf.len() >= 50 { buf[49] != 0 } else { true };
+        if d.active && d.irk == [0u8; 16] && d.identity_addr == [0u8; 6] {
+            d.active = false;
+        }
         Some(d)
     }
 }
@@ -84,6 +91,7 @@ impl IrkDevice {
 #[repr(C)]
 pub struct PassiveKey {
     pub active: bool,
+    pub enabled: bool,
     pub mac: [u8; 6],
     pub addr_type: u8,
     pub name: [u8; 24],
@@ -94,6 +102,7 @@ impl PassiveKey {
     pub const fn empty() -> Self {
         Self {
             active: false,
+            enabled: true,
             mac: [0; 6],
             addr_type: 0,
             name: [0; 24],
@@ -101,13 +110,18 @@ impl PassiveKey {
         }
     }
 
-    fn to_bytes(&self) -> [u8; 33] {
-        let mut buf = [0u8; 33];
+    pub fn name_str(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("KeyFob")
+    }
+
+    fn to_bytes(&self) -> [u8; 34] {
+        let mut buf = [0u8; 34];
         buf[0] = self.active as u8;
         buf[1..7].copy_from_slice(&self.mac);
         buf[7] = self.addr_type;
         buf[8..32].copy_from_slice(&self.name);
         buf[32] = self.name_len;
+        buf[33] = self.enabled as u8;
         buf
     }
 
@@ -121,6 +135,10 @@ impl PassiveKey {
         k.addr_type = buf[7];
         k.name.copy_from_slice(&buf[8..32]);
         k.name_len = buf[32].min(24);
+        k.enabled = if buf.len() >= 34 { buf[33] != 0 } else { true };
+        if k.active && k.mac == [0u8; 6] {
+            k.active = false;
+        }
         Some(k)
     }
 }
@@ -155,6 +173,16 @@ impl Default for SystemSettings {
 }
 
 impl SystemSettings {
+    pub fn sanitize(&mut self) {
+        self.unlock_rssi = self.unlock_rssi.clamp(-95, -30);
+        self.lock_rssi = self
+            .lock_rssi
+            .clamp(-105, -35)
+            .min(self.unlock_rssi.saturating_sub(5));
+        self.lock_delay_sec = self.lock_delay_sec.clamp(3, 3600);
+        self.weak_scan_limit = self.weak_scan_limit.clamp(2, 60);
+    }
+
     fn to_bytes(&self) -> [u8; 104] {
         let mut buf = [0u8; 104];
         buf[0] = self.unlock_rssi as u8;
@@ -183,6 +211,7 @@ impl SystemSettings {
         s.wifi_ssid.copy_from_slice(&buf[7..39]);
         s.wifi_pass_len = buf[39].min(64);
         s.wifi_pass.copy_from_slice(&buf[40..104]);
+        s.sanitize();
         Some(s)
     }
 }
@@ -237,10 +266,24 @@ impl<'a> OpenPkeStore<'a> {
         }
     }
 
+    pub fn total_active_keys(&self) -> usize {
+        self.irks.iter().filter(|d| d.active).count()
+            + self.passive_keys.iter().filter(|k| k.active).count()
+    }
+
+    pub async fn factory_reset(&mut self) {
+        let _ = erase_all(&mut self.flash, FLASH_RANGE).await;
+        self.settings = SystemSettings::default();
+        self.flags = BootFlags::default();
+        self.irks = [IrkDevice::empty(); MAX_IRK_DEVICES];
+        self.passive_keys = [PassiveKey::empty(); MAX_PASSIVE_KEYS];
+        self.save_settings().await;
+        self.save_flags().await;
+    }
+
     pub async fn load_all(&mut self) {
         let mut data_buf = [0u8; 160];
 
-        // Probe partition integrity; if unformatted/corrupted from prior layout, format cleanly once
         match fetch_item::<u16, &[u8], _>(
             &mut self.flash,
             FLASH_RANGE,
@@ -343,6 +386,7 @@ impl<'a> OpenPkeStore<'a> {
     }
 
     pub async fn save_settings(&mut self) {
+        self.settings.sanitize();
         let mut data_buf = [0u8; 160];
         let raw = self.settings.to_bytes();
         if let Err(e) = store_item(
@@ -359,12 +403,23 @@ impl<'a> OpenPkeStore<'a> {
         }
     }
 
-    pub async fn upsert_irk(&mut self, dev: IrkDevice) -> Option<usize> {
-        let slot = self
+    pub async fn upsert_irk(&mut self, mut dev: IrkDevice) -> Option<usize> {
+        let existing = self
             .irks
             .iter()
-            .position(|d| d.active && (d.irk == dev.irk || d.identity_addr == dev.identity_addr))
-            .or_else(|| self.irks.iter().position(|d| !d.active))?;
+            .position(|d| d.active && (d.irk == dev.irk || d.identity_addr == dev.identity_addr));
+        let slot = existing.or_else(|| self.irks.iter().position(|d| !d.active))?;
+
+        if existing.is_none() && dev.name_len == 0 {
+            let mut buf = [0u8; 16];
+            let n = slot + 1;
+            buf[..6].copy_from_slice(b"Phone_");
+            buf[6] = b'0' + ((n / 10) as u8);
+            buf[7] = b'0' + ((n % 10) as u8);
+            if let Ok(s) = core::str::from_utf8(&buf[..8]) {
+                dev.set_name(s);
+            }
+        }
 
         self.irks[slot] = dev;
         let mut data_buf = [0u8; 96];
@@ -430,5 +485,24 @@ impl<'a> OpenPkeStore<'a> {
             return None;
         }
         Some(slot)
+    }
+
+    pub async fn delete_passive_key(&mut self, slot: usize) {
+        if slot >= MAX_PASSIVE_KEYS {
+            return;
+        }
+        self.passive_keys[slot] = PassiveKey::empty();
+        let mut data_buf = [0u8; 96];
+        let raw = self.passive_keys[slot].to_bytes();
+        let key = KEY_PASSIVE_BASE + slot as u16;
+        let _ = store_item(
+            &mut self.flash,
+            FLASH_RANGE,
+            &mut NoCache::new(),
+            &mut data_buf,
+            &key,
+            &raw.as_slice(),
+        )
+        .await;
     }
 }

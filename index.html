@@ -583,6 +583,17 @@
     border-radius: 999px;
   }
 
+  .live-range-fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 0%;
+    background: linear-gradient(90deg, var(--red) 0%, var(--amber) 45%, var(--green) 100%);
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+
   .marker-tick {
     position: absolute;
     top: -6px;
@@ -1317,6 +1328,7 @@
           <span class="marker-pill unlock num" id="unlockPill" style="left: 50%;">Unlock -70</span>
         </div>
         <div class="range-track">
+          <div class="live-range-fill" id="liveRangeFill" style="width: 0%;"></div>
           <div class="range-fill" id="rangeFill" style="left: 25%; right: 50%;"></div>
           <div class="marker-tick lock" id="lockTick" style="left: 25%;"></div>
           <div class="marker-tick unlock" id="unlockTick" style="left: 50%;"></div>
@@ -1498,13 +1510,13 @@
     </div>
 
     <div class="card card-pad">
-      <input type="file" id="otaFileInput" accept=".bin" hidden>
+      <input type="file" id="otaFileInput" hidden>
       <div class="list-row" style="padding: 0 0 12px; border-bottom: 0.5px solid var(--sep); margin-bottom: 12px;">
         <div style="min-width: 0; flex: 1;">
           <div class="row-label" id="otaFileName" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">No firmware selected</div>
-          <div class="row-sub" id="otaFileMeta">ECDSA P-256 signed .bin image</div>
+          <div class="row-sub" id="otaFileMeta">ECDSA P-256 signed .openpke / .bin image</div>
         </div>
-        <button class="pill-btn" id="chooseOtaBtn" type="button">Choose .bin</button>
+        <button class="pill-btn" id="chooseOtaBtn" type="button">Choose .openpke</button>
       </div>
 
       <button class="full-btn" id="installOtaBtn" type="button" disabled>Install Update</button>
@@ -1776,12 +1788,21 @@
   });
 
   /* API Helper */
+  function getApiToken() {
+    const m = document.cookie.match(/(?:^|;\s*)openpke_tok=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+
   async function api(url, opts = {}) {
+    const headers = {};
+    const tok = getApiToken();
+    if (tok) headers["X-Api-Token"] = tok;
+    if (opts.body && !(opts.body instanceof ArrayBuffer)) {
+      headers["Content-Type"] = "application/json";
+    }
     const res = await fetch(url, {
-      headers: opts.body && !(opts.body instanceof ArrayBuffer)
-        ? { "Content-Type": "application/json" }
-        : undefined,
-      ...opts
+      ...opts,
+      headers: { ...headers, ...(opts.headers || {}) }
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const ct = res.headers.get("content-type") || "";
@@ -1922,32 +1943,35 @@
   $("pairTabWatch").addEventListener("click", () => setPairTab("watch"));
   $("pairTabPhone").addEventListener("click", () => setPairTab("phone"));
 
+  function renderNearbyBleList(found) {
+    const box = $("nearbyBleList");
+    if (!found.length) {
+      box.innerHTML = '<div class="empty-state" style="padding: 18px 16px;"><span>No passive BLE advertisers detected nearby. Tap Refresh to rescan.</span></div>';
+      return;
+    }
+    box.innerHTML = found.map((item) => `
+      <button class="scan-item" type="button" data-mac="${escapeHtml(item.mac)}" data-name="${escapeHtml(item.name || "")}">
+        <span>${escapeHtml(item.name || "BLE Device")} <small class="num" style="color:var(--text-secondary);">(${escapeHtml(item.mac)})</small></span>
+        <span class="num" style="color:var(--text-secondary);">${item.rssi} dBm</span>
+      </button>`).join("");
+    box.querySelectorAll(".scan-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("passiveMacInput").value = btn.dataset.mac;
+        if (btn.dataset.name && !$("passiveNameInput").value) {
+          $("passiveNameInput").value = btn.dataset.name;
+        }
+        validatePassiveForm();
+      });
+    });
+  }
+
   /* Refresh Nearby Passive BLE Devices */
   $("refreshBleBtn").addEventListener("click", async () => {
     const icon = $("refreshBleIcon");
     icon.classList.add("spinning");
     try {
       const data = await api("/api/ble/scan");
-      const found = (data && data.devices) || [];
-      const box = $("nearbyBleList");
-      if (!found.length) {
-        box.innerHTML = '<div class="empty-state" style="padding: 18px 16px;"><span>No passive BLE advertisers detected nearby.</span></div>';
-      } else {
-        box.innerHTML = found.map((item) => `
-          <button class="scan-item" type="button" data-mac="${escapeHtml(item.mac)}" data-name="${escapeHtml(item.name || "")}">
-            <span>${escapeHtml(item.name || "BLE Device")} <small class="num" style="color:var(--text-secondary);">(${escapeHtml(item.mac)})</small></span>
-            <span class="num" style="color:var(--text-secondary);">${item.rssi} dBm</span>
-          </button>`).join("");
-        box.querySelectorAll(".scan-item").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            $("passiveMacInput").value = btn.dataset.mac;
-            if (btn.dataset.name && !$("passiveNameInput").value) {
-              $("passiveNameInput").value = btn.dataset.name;
-            }
-            validatePassiveForm();
-          });
-        });
-      }
+      renderNearbyBleList((data && data.devices) || []);
     } catch {
       showToast("Unable to scan nearby devices");
     } finally {
@@ -2214,28 +2238,61 @@
     showToast("Thresholds reset");
   });
 
-  /* 3-Second RSSI Measurement */
+  /* Live RSSI Meter Helper & 3-Second Measurement */
+  function applyLiveRssi(rssi, label) {
+    if (typeof rssi === "number" && rssi > -120) {
+      state.measuredDbm = rssi;
+      $("liveRssiVal").textContent = `${rssi} dBm`;
+      $("lastDetectedLabel").textContent = label || "Last detected key";
+      $("liveRangeFill").style.width = `${dbmToPct(rssi)}%`;
+      $("setUnlockHereBtn").disabled = false;
+      $("setLockHereBtn").disabled = false;
+    } else {
+      state.measuredDbm = null;
+      $("liveRssiVal").textContent = "-- dBm";
+      $("lastDetectedLabel").textContent = "Last detected: --";
+      $("liveRangeFill").style.width = "0%";
+      $("setUnlockHereBtn").disabled = true;
+      $("setLockHereBtn").disabled = true;
+    }
+  }
+
   $("measureBtn").addEventListener("click", async () => {
     const btn = $("measureBtn");
     btn.disabled = true;
-    $("measureBtnText").textContent = "Sampling (3s)…";
+    $("measureBtnText").textContent = "Measuring…";
+    showToast("Measuring authorized key signal for 3s…");
     try {
-      const res = await api("/api/rssi/measure", { method: "POST" });
-      if (res && typeof res.rssi === "number") {
-        state.measuredDbm = res.rssi;
-        $("liveRssiVal").textContent = `${res.rssi} dBm`;
-        $("lastDetectedLabel").textContent = `Last detected: ${res.name || "Paired key"}`;
-        $("setUnlockHereBtn").disabled = false;
-        $("setLockHereBtn").disabled = false;
-      } else {
-        showToast("No active key signal detected");
-      }
+      await api("/api/live-rssi", { method: "POST" });
     } catch {
-      showToast("Unable to measure RSSI");
-    } finally {
       btn.disabled = false;
       $("measureBtnText").textContent = "Measure";
+      showToast("Could not start signal measurement");
+      return;
     }
+
+    setTimeout(async () => {
+      try {
+        const data = await api("/api/status");
+        const med = data && (typeof data.liveRssiMedian === "number" ? data.liveRssiMedian
+          : typeof data.live_rssi_median === "number" ? data.live_rssi_median
+          : typeof data.lastRssi === "number" ? data.lastRssi
+          : typeof data.last_rssi === "number" ? data.last_rssi : null);
+        if (typeof med === "number" && med > -120) {
+          const dev = (data && (data.liveRssiDevice || data.live_rssi_device || data.lastDeviceName || data.last_device_name)) || "Authorized Key";
+          const samples = (data && (data.liveRssiSamples || data.live_rssi_samples)) || 1;
+          applyLiveRssi(med, `${dev} (${samples} sample${samples === 1 ? "" : "s"})`);
+          showToast(`Median signal: ${med} dBm`);
+        } else {
+          showToast("No active key signal detected");
+        }
+      } catch {
+        showToast("Unable to read measured RSSI");
+      } finally {
+        btn.disabled = false;
+        $("measureBtnText").textContent = "Measure";
+      }
+    }, 3600);
   });
 
   $("setUnlockHereBtn").addEventListener("click", () => {
@@ -2368,6 +2425,8 @@
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/ota", true);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    const otaTok = getApiToken();
+    if (otaTok) xhr.setRequestHeader("X-Api-Token", otaTok);
 
     xhr.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
@@ -2448,6 +2507,10 @@
       if (data.sta_ssid) $("staSsid").value = data.sta_ssid;
       if (data.sta_status) $("staStatusSub").textContent = data.sta_status;
       if (data.ap_ssid) $("apSsid").value = data.ap_ssid;
+      const initRssi = typeof data.lastRssi === "number" ? data.lastRssi
+        : typeof data.last_rssi === "number" ? data.last_rssi : null;
+      const initDev = data.lastDeviceName || data.last_device_name;
+      applyLiveRssi(initRssi, initDev ? `Last detected: ${initDev}` : "Last detected key");
 
       renderStatus();
       renderDevices();
@@ -2457,7 +2520,14 @@
     }
   }
 
-  loadInitialState();
+  loadInitialState().then(async () => {
+    try {
+      const cached = await api("/api/ble/cached");
+      if (cached && Array.isArray(cached.devices)) {
+        renderNearbyBleList(cached.devices);
+      }
+    } catch {}
+  });
 })();
 </script>
 </body>

@@ -1,9 +1,9 @@
 use core::cell::RefCell;
 use core::fmt::Write as _;
-use embassy_futures::join::{join, join4};
+use embassy_futures::join::join;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
-use embassy_net::{Config as NetConfig, IpEndpoint, Ipv4Address, Ipv4Cidr, StackResources, StaticConfigV4};
+use embassy_net::{Config as NetConfig, Ipv4Address, Ipv4Cidr, StackResources, StaticConfigV4};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer};
@@ -18,7 +18,7 @@ use esp_radio::Controller;
 use esp_radio::ble::controller::BleConnector;
 use esp_radio::wifi::{AccessPointConfig, AuthMethod, Config as WifiConfig, ModeConfig};
 use log::{info, warn};
-use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+use p256::ecdsa::{Signature, VerifyingKey, signature::DigestVerifier};
 use rand_core::RngCore;
 use sha2::{Digest, Sha256};
 use trouble_host::prelude::*;
@@ -62,6 +62,25 @@ impl<const N: usize> core::fmt::Write for StringBuf<N> {
     }
 }
 
+
+fn write_json_escaped<const N: usize>(out: &mut StringBuf<N>, s: &str) {
+    for b in s.bytes() {
+        match b {
+            b'"' => { let _ = out.write_str("\\\""); }
+            b'\\' => { let _ = out.write_str("\\\\"); }
+            b'\n' => { let _ = out.write_str("\\n"); }
+            b'\r' => { let _ = out.write_str("\\r"); }
+            b'\t' => { let _ = out.write_str("\\t"); }
+            0x00..=0x1F => {}
+            _ => {
+                if out.len < N {
+                    out.buf[out.len] = b;
+                    out.len += 1;
+                }
+            }
+        }
+    }
+}
 #[derive(Clone, Copy)]
 struct ScannedBleDevice {
     active: bool,
@@ -93,22 +112,84 @@ struct PortalBleCache {
     last_paired_name: [u8; 24],
     last_paired_name_len: u8,
     last_paired_ms: u64,
+    rssi_burst_active: bool,
+    rssi_samples: [i8; 32],
+    rssi_sample_count: usize,
 }
 
-fn parse_adv_local_name(data: &[u8]) -> Option<&[u8]> {
+enum AdvResolve {
+    SkipBeacon,
+    Name([u8; 24], u8),
+    None,
+}
+
+fn resolve_adv_name(data: &[u8]) -> AdvResolve {
     let mut i = 0;
+    let mut fallback_hint: Option<&[u8]> = None;
+    let mut mfg_id: Option<u16> = None;
+
     while i + 1 < data.len() {
         let len = data[i] as usize;
         if len == 0 || i + len >= data.len() {
             break;
         }
         let ad_type = data[i + 1];
-        if ad_type == 0x09 || ad_type == 0x08 {
-            return Some(&data[i + 2..i + 1 + len]);
+        let payload = &data[i + 2..i + 1 + len];
+
+        if (ad_type == 0x09 || ad_type == 0x08) && !payload.is_empty() {
+            let mut buf = [0u8; 24];
+            let nl = payload.len().min(24);
+            buf[..nl].copy_from_slice(&payload[..nl]);
+            return AdvResolve::Name(buf, nl as u8);
+        } else if (ad_type == 0x02 || ad_type == 0x03) && payload.len() >= 2 {
+            let mut j = 0;
+            while j + 1 < payload.len() {
+                let svc = u16::from_le_bytes([payload[j], payload[j + 1]]);
+                if svc == 0xFD6F {
+                    return AdvResolve::SkipBeacon;
+                } else if svc == 0xFEE0 || svc == 0xFEE1 {
+                    fallback_hint = Some(b"Mi / Amazfit Watch");
+                } else if svc == 0x180D && fallback_hint.is_none() {
+                    fallback_hint = Some(b"HR Fitness Watch");
+                } else if svc == 0x1812 && fallback_hint.is_none() {
+                    fallback_hint = Some(b"BLE HID Remote");
+                }
+                j += 2;
+            }
+        } else if ad_type == 0xFF && payload.len() >= 2 {
+            mfg_id = Some(u16::from_le_bytes([payload[0], payload[1]]));
         }
         i += 1 + len;
     }
-    None
+
+    if let Some(hint) = fallback_hint {
+        let mut buf = [0u8; 24];
+        let nl = hint.len().min(24);
+        buf[..nl].copy_from_slice(&hint[..nl]);
+        return AdvResolve::Name(buf, nl as u8);
+    }
+
+    if let Some(cid) = mfg_id {
+        let label: &[u8] = match cid {
+            0x038F => b"Xiaomi Device",
+            0x0157 => b"Amazfit / Zepp",
+            0x027D => b"Huawei Device",
+            0x0075 => b"Samsung Device",
+            0x004C => b"Apple Device",
+            0x00E0 => b"Google Device",
+            0x0059 => b"RTOS Watch (Nordic)",
+            0x534C | 0x0822 => b"Haylou / Liesheng",
+            _ => b"",
+        };
+        if !label.is_empty() {
+            let mut buf = [0u8; 24];
+            let nl = label.len().min(24);
+            buf[..nl].copy_from_slice(&label[..nl]);
+            return AdvResolve::Name(buf, nl as u8);
+        }
+    }
+
+    AdvResolve::None
 }
 
 struct PortalBleHandler<'a> {
@@ -142,77 +223,116 @@ impl EventHandler for PortalBleHandler<'_> {
                 c.last_paired_ms = now_ms;
                 c.last_paired_name = tmp_name;
                 c.last_paired_name_len = tmp_len;
+                if c.rssi_burst_active && c.rssi_sample_count < 32 {
+                    let idx = c.rssi_sample_count;
+                    c.rssi_samples[idx] = rssi;
+                    c.rssi_sample_count += 1;
+                }
             }
 
-            // 2. Record in nearby passive advertiser table (MAC stored big-endian for UI)
+            // 2. Match C++ snapshotGapCallback: keep Public (0x00) or Random Static (top 2 bits == 11)
             let mut be_mac = raw_addr;
             be_mac.reverse();
+            let is_public = report.addr_kind == bt_hci::param::AddrKind::PUBLIC;
+            if !is_public && (be_mac[0] & 0xC0) != 0xC0 {
+                continue;
+            }
 
-            let adv_name = parse_adv_local_name(report.data);
+            let resolved = resolve_adv_name(report.data);
+            if matches!(resolved, AdvResolve::SkipBeacon) {
+                continue;
+            }
+
             let slot = c
                 .nearby
                 .iter()
                 .position(|d| d.active && d.mac == be_mac)
+                .or_else(|| c.nearby.iter().position(|d| !d.active))
                 .or_else(|| {
                     c.nearby
                         .iter()
-                        .position(|d| !d.active || now_ms.saturating_sub(d.last_seen_ms) > 20_000)
+                        .enumerate()
+                        .min_by_key(|(_, d)| d.last_seen_ms)
+                        .map(|(i, _)| i)
                 });
 
             if let Some(idx) = slot {
                 let entry = &mut c.nearby[idx];
+                let is_new = !entry.active || entry.mac != be_mac;
                 entry.active = true;
                 entry.mac = be_mac;
-                entry.rssi = rssi;
+                if is_new || rssi > entry.rssi {
+                    entry.rssi = rssi;
+                }
                 entry.last_seen_ms = now_ms;
-                if let Some(nb) = adv_name {
-                    let nl = nb.len().min(24);
-                    entry.name = [0; 24];
-                    entry.name[..nl].copy_from_slice(&nb[..nl]);
-                    entry.name_len = nl as u8;
+                if let AdvResolve::Name(nb, nl) = resolved {
+                    entry.name = nb;
+                    entry.name_len = nl;
                 }
             }
         }
     }
 }
 
-fn active_ota_slot() -> u8 {
-    let mut flash = esp_storage::FlashStorage::new(unsafe { esp_hal::peripherals::FLASH::steal() });
+fn read_otadata_seqs(flash: &mut esp_storage::FlashStorage<'_>) -> (u32, u32) {
     let mut sec0 = [0u8; 32];
     let mut sec1 = [0u8; 32];
     let _ = flash.read(OTADATA_OFFSET, &mut sec0);
     let _ = flash.read(OTADATA_OFFSET + 0x1000, &mut sec1);
 
-    let seq0 = u32::from_le_bytes([sec0[0], sec0[1], sec0[2], sec0[3]]);
-    let seq1 = u32::from_le_bytes([sec1[0], sec1[1], sec1[2], sec1[3]]);
-
-    let valid0 = seq0 != 0xFFFF_FFFF && seq0 > 0;
-    let valid1 = seq1 != 0xFFFF_FFFF && seq1 > 0;
-
-    match (valid0, valid1) {
-        (true, true) => {
-            if seq1 > seq0 { 1 } else { 0 }
+    let parse_valid = |sec: &[u8; 32]| -> u32 {
+        let seq = u32::from_le_bytes([sec[0], sec[1], sec[2], sec[3]]);
+        let crc = u32::from_le_bytes([sec[28], sec[29], sec[30], sec[31]]);
+        if seq == 0 || seq == 0xFFFF_FFFF {
+            return 0;
         }
-        (false, true) => 1,
-        _ => 0,
+        if esp_crc32_le(0xFFFF_FFFF, &seq.to_le_bytes()) == crc {
+            seq
+        } else {
+            0
+        }
+    };
+    (parse_valid(&sec0), parse_valid(&sec1))
+}
+
+fn derive_ap_credentials() -> (StringBuf<24>, StringBuf<16>) {
+    let mut ssid = StringBuf::<24>::new();
+    let _ = ssid.write_str("OpenPKE-Setup");
+    let mut pass = StringBuf::<16>::new();
+    let _ = pass.write_str("12345678");
+    (ssid, pass)
+}
+
+fn generate_api_token(trng: &mut Trng) -> StringBuf<36> {
+    let mut raw = [0u8; 16];
+    trng.fill_bytes(&mut raw);
+    let mut tok = StringBuf::<36>::new();
+    for b in raw {
+        let _ = write!(tok, "{:02x}", b);
+    }
+    tok
+}
+
+pub fn active_ota_slot() -> u8 {
+    let mut flash = esp_storage::FlashStorage::new(unsafe { esp_hal::peripherals::FLASH::steal() });
+    let (seq0, seq1) = read_otadata_seqs(&mut flash);
+    let max_seq = seq0.max(seq1);
+    if max_seq == 0 {
+        0
+    } else {
+        ((max_seq - 1) % 2) as u8
     }
 }
 
 fn set_next_ota_slot(target_slot: u8) -> Result<(), ()> {
     let mut flash = esp_storage::FlashStorage::new(unsafe { esp_hal::peripherals::FLASH::steal() });
-    let mut sec0 = [0u8; 32];
-    let mut sec1 = [0u8; 32];
-    let _ = flash.read(OTADATA_OFFSET, &mut sec0);
-    let _ = flash.read(OTADATA_OFFSET + 0x1000, &mut sec1);
-
-    let seq0 = u32::from_le_bytes([sec0[0], sec0[1], sec0[2], sec0[3]]);
-    let seq1 = u32::from_le_bytes([sec1[0], sec1[1], sec1[2], sec1[3]]);
-    let max_seq = [seq0, seq1]
-        .into_iter()
-        .filter(|&s| s != 0xFFFF_FFFF)
-        .max()
-        .unwrap_or(0);
-    let new_seq = max_seq.wrapping_add(1).max(1);
+    let (seq0, seq1) = read_otadata_seqs(&mut flash);
+    let max_seq = seq0.max(seq1);
+    // ESP-IDF bootloader picks (max_seq - 1) % 2; advance seq so it maps to target_slot
+    let mut new_seq = if max_seq == 0 { 1 } else { max_seq.wrapping_add(1) };
+    if ((new_seq - 1) % 2) as u8 != (target_slot % 2) {
+        new_seq = new_seq.wrapping_add(1);
+    }
 
     let mut entry = [0xFFu8; 32];
     entry[0..4].copy_from_slice(&new_seq.to_le_bytes());
@@ -221,12 +341,18 @@ fn set_next_ota_slot(target_slot: u8) -> Result<(), ()> {
     let crc = esp_crc32_le(0xFFFF_FFFF, &new_seq.to_le_bytes());
     entry[28..32].copy_from_slice(&crc.to_le_bytes());
 
-    let sector_offset = if target_slot == 0 {
+    // Write to the older otadata sector (matches ESP-IDF esp_ota_set_boot_partition)
+    let sector_offset = if seq0 <= seq1 {
         OTADATA_OFFSET
     } else {
         OTADATA_OFFSET + 0x1000
     };
     flash.write(sector_offset, &entry).map_err(|_| ())
+}
+
+pub fn rollback_ota_slot() -> Result<(), ()> {
+    let prev_slot = if active_ota_slot() == 0 { 1 } else { 0 };
+    set_next_ota_slot(prev_slot)
 }
 
 fn esp_crc32_le(mut crc: u32, data: &[u8]) -> u32 {
@@ -244,12 +370,69 @@ fn esp_crc32_le(mut crc: u32, data: &[u8]) -> u32 {
 }
 
 /// Embedded DHCPv4 Server (UDP 67 -> 68)
-async fn run_dhcp_server(stack: embassy_net::Stack<'_>) {
+type DhcpL2Frame = ([u8; 360], usize);
+
+struct L2InjectDriver<'a, D> {
+    inner: D,
+    rx: embassy_sync::channel::Receiver<'a, NoopRawMutex, DhcpL2Frame, 2>,
+    waker: &'a embassy_sync::waitqueue::AtomicWaker,
+}
+
+impl<'a, D: embassy_net::driver::Driver> L2InjectDriver<'a, D> {
+    fn flush_l2(&mut self, cx: &mut core::task::Context) {
+        self.waker.register(cx.waker());
+        while let Ok((frame, len)) = self.rx.try_receive() {
+            if let Some(tok) = self.inner.transmit(cx) {
+                use embassy_net::driver::TxToken;
+                tok.consume(len, |buf| buf.copy_from_slice(&frame[..len]));
+                info!("DHCP L2 frame transmitted ({}B)", len);
+            } else {
+                warn!("DHCP L2 inner.transmit returned None");
+            }
+        }
+    }
+}
+
+impl<'a, D: embassy_net::driver::Driver> embassy_net::driver::Driver for L2InjectDriver<'a, D> {
+    type RxToken<'b> = D::RxToken<'b> where Self: 'b;
+    type TxToken<'b> = D::TxToken<'b> where Self: 'b;
+
+    fn receive(
+        &mut self,
+        cx: &mut core::task::Context,
+    ) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        self.flush_l2(cx);
+        self.inner.receive(cx)
+    }
+
+    fn transmit(&mut self, cx: &mut core::task::Context) -> Option<Self::TxToken<'_>> {
+        self.flush_l2(cx);
+        self.inner.transmit(cx)
+    }
+
+    fn link_state(&mut self, cx: &mut core::task::Context) -> embassy_net::driver::LinkState {
+        self.inner.link_state(cx)
+    }
+
+    fn capabilities(&self) -> embassy_net::driver::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn hardware_address(&self) -> embassy_net::driver::HardwareAddress {
+        self.inner.hardware_address()
+    }
+}
+
+async fn run_dhcp_server(
+    stack: embassy_net::Stack<'_>,
+    l2_tx: embassy_sync::channel::Sender<'_, NoopRawMutex, DhcpL2Frame, 2>,
+    l2_waker: &embassy_sync::waitqueue::AtomicWaker,
+) {
     let mut rx_meta = [PacketMetadata::EMPTY; 4];
     let mut tx_meta = [PacketMetadata::EMPTY; 4];
-    let mut sock_rx = [0u8; 600];
-    let mut sock_tx = [0u8; 600];
-    let mut rx_buf = [0u8; 600];
+    let mut sock_rx = [0u8; 1024];
+    let mut sock_tx = [0u8; 1024];
+    let mut rx_buf = [0u8; 1024];
 
     let mut sock = UdpSocket::new(stack, &mut rx_meta, &mut sock_rx, &mut tx_meta, &mut sock_tx);
     if sock.bind(67).is_err() {
@@ -257,6 +440,11 @@ async fn run_dhcp_server(stack: embassy_net::Stack<'_>) {
         return;
     }
 
+    let ap_mac = match stack.hardware_address() {
+        embassy_net::HardwareAddress::Ethernet(mac) => mac.0,
+    };
+
+    let mut leases: [([u8; 6], u8); 8] = [([0u8; 6], 0); 8];
     let mut next_host: u8 = 2;
     let mut out = [0u8; 320];
 
@@ -295,21 +483,36 @@ async fn run_dhcp_server(stack: embassy_net::Stack<'_>) {
             _ => continue,
         };
 
-        let assigned_ip = [192, 168, 4, next_host];
-        if msg_type == 3 {
+        let mut client_mac = [0u8; 6];
+        client_mac.copy_from_slice(&rx_buf[28..34]);
+
+        let host_octet = if let Some(&(_, ip)) = leases
+            .iter()
+            .find(|&&(mac, ip)| ip != 0 && mac == client_mac)
+        {
+            ip
+        } else {
+            let ip = next_host;
             next_host = if next_host >= 20 { 2 } else { next_host + 1 };
-        }
+            if let Some(slot) = leases.iter_mut().find(|&&mut (_, existing)| existing == 0) {
+                *slot = (client_mac, ip);
+            } else {
+                leases[0] = (client_mac, ip);
+            }
+            ip
+        };
+        let assigned_ip = [192, 168, 4, host_octet];
 
         out.fill(0);
-        out[0] = 2;
-        out[1] = 1;
-        out[2] = 6;
-        out[4..8].copy_from_slice(&rx_buf[4..8]);
-        out[10..12].copy_from_slice(&[0x80, 0x00]);
-        out[16..20].copy_from_slice(&assigned_ip);
-        out[20..24].copy_from_slice(&[192, 168, 4, 1]);
-        out[28..44].copy_from_slice(&rx_buf[28..44]);
-        out[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        out[0] = 2; // BOOTREPLY
+        out[1] = 1; // Ethernet
+        out[2] = 6; // MAC len
+        out[4..8].copy_from_slice(&rx_buf[4..8]); // XID
+        out[10..12].copy_from_slice(&rx_buf[10..12]); // Echo client flags
+        out[16..20].copy_from_slice(&assigned_ip); // YIADDR
+        out[20..24].copy_from_slice(&[192, 168, 4, 1]); // SIADDR
+        out[28..44].copy_from_slice(&rx_buf[28..44]); // CHADDR
+        out[236..240].copy_from_slice(&[99, 130, 83, 99]); // Magic cookie
 
         let mut p = 240;
         out[p..p + 3].copy_from_slice(&[53, 1, reply_type]);
@@ -327,8 +530,68 @@ async fn run_dhcp_server(stack: embassy_net::Stack<'_>) {
         out[p] = 255;
         p += 1;
 
-        let dest = IpEndpoint::new(Ipv4Address::new(255, 255, 255, 255).into(), 68);
-        let _ = sock.send_to(&out[..p], dest).await;
+        let dhcp_len = p.max(300);
+        let udp_len = (8 + dhcp_len) as u16;
+        let ip_len = (20 + udp_len) as u16;
+        let total_len = 14 + ip_len as usize;
+
+        let bcast = (rx_buf[10] & 0x80) != 0;
+        let mut eth_frame = [0u8; 360];
+        if bcast {
+            eth_frame[0..6].fill(0xFF);
+        } else {
+            eth_frame[0..6].copy_from_slice(&client_mac);
+        }
+        eth_frame[6..12].copy_from_slice(&ap_mac);
+        eth_frame[12..14].copy_from_slice(&[0x08, 0x00]); // IPv4
+
+        let ip = &mut eth_frame[14..34];
+        ip[0] = 0x45;
+        ip[1] = 0x00;
+        ip[2..4].copy_from_slice(&ip_len.to_be_bytes());
+        ip[4..6].copy_from_slice(&[0x00, 0x01]);
+        ip[6..8].copy_from_slice(&[0x00, 0x00]);
+        ip[8] = 64; // TTL
+        ip[9] = 17; // UDP
+        ip[10..12].copy_from_slice(&[0x00, 0x00]);
+        ip[12..16].copy_from_slice(&[192, 168, 4, 1]);
+        if bcast {
+            ip[16..20].fill(0xFF);
+        } else {
+            ip[16..20].copy_from_slice(&assigned_ip);
+        }
+        let mut sum: u32 = 0;
+        for chunk in ip.chunks_exact(2) {
+            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        }
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        let csum = !(sum as u16);
+        ip[10..12].copy_from_slice(&csum.to_be_bytes());
+
+        let udp = &mut eth_frame[34..42];
+        udp[0..2].copy_from_slice(&67u16.to_be_bytes());
+        udp[2..4].copy_from_slice(&68u16.to_be_bytes());
+        udp[4..6].copy_from_slice(&udp_len.to_be_bytes());
+        udp[6..8].copy_from_slice(&[0x00, 0x00]);
+
+        eth_frame[42..42 + dhcp_len].copy_from_slice(&out[..dhcp_len]);
+
+        info!(
+            "DHCP L2 unicast msg={} -> reply={} to {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} (192.168.4.{})",
+            msg_type,
+            reply_type,
+            client_mac[0],
+            client_mac[1],
+            client_mac[2],
+            client_mac[3],
+            client_mac[4],
+            client_mac[5],
+            assigned_ip[3]
+        );
+        let _ = l2_tx.try_send((eth_frame, total_len));
+        l2_waker.wake();
     }
 }
 
@@ -458,17 +721,63 @@ async fn write_captive_redirect(sock: &mut TcpSocket<'_>) {
     let _ = sock.flush().await;
 }
 
-async fn scan_ble_burst<'d>(
+fn format_nearby_json(cache: &PortalBleCache, json: &mut StringBuf<2048>) {
+    let _ = json.write_str("{\"devices\":[");
+    let mut first = true;
+    for d in &cache.nearby {
+        if d.active {
+            if !first {
+                let _ = json.write_str(",");
+            }
+            first = false;
+            let name = core::str::from_utf8(&d.name[..d.name_len as usize])
+                .unwrap_or("")
+                .trim();
+            let _ = write!(
+                json,
+                "{{\"mac\":\"{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}\",\"name\":\"",
+                d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]
+            );
+            write_json_escaped(json, name);
+            let _ = write!(json, "\",\"rssi\":{}}}", d.rssi);
+        }
+    }
+    let _ = json.write_str("]}");
+}
+
+pub async fn run_wifi_portal<'d>(
     radio_init: &'d Controller<'d>,
-    bt_dev: &mut BT<'d>,
-    trng: &mut Trng,
-    cache: &RefCell<PortalBleCache>,
-    duration_ms: u64,
-) {
-    let Ok(ble_conn) = BleConnector::new(radio_init, bt_dev.reborrow(), Default::default()) else {
-        warn!("BLE burst init skipped (low heap)");
-        return;
+    wifi_dev: WIFI<'d>,
+    bt_dev: BT<'d>,
+    mut trng: Trng,
+    store_mutex: &'d Mutex<NoopRawMutex, OpenPkeStore<'d>>,
+    lock_relay: &'d mut Output<'d>,
+    unlock_relay: &'d mut Output<'d>,
+    status_led: &'d mut Output<'d>,
+    mode_btn: &'d Input<'d>,
+    wdt: &'d mut Wdt<esp_hal::peripherals::TIMG1<'d>>,
+) -> ! {
+    info!("Starting Wi-Fi SoftAP Dashboard Mode + Pre-Wi-Fi BLE Snapshot (160 MHz)...");
+
+    let ble_cache = {
+        let st = store_mutex.lock().await;
+        RefCell::new(PortalBleCache {
+            irks: st.irks,
+            passive_keys: st.passive_keys,
+            nearby: [ScannedBleDevice::empty(); 16],
+            last_paired_rssi: None,
+            last_paired_name: [0; 24],
+            last_paired_name_len: 0,
+            last_paired_ms: 0,
+            rssi_burst_active: false,
+            rssi_samples: [-127; 32],
+            rssi_sample_count: 0,
+        })
     };
+
+    // Single persistent BleConnector for the entire portal lifetime (never torn down mid-session)
+    let ble_conn = BleConnector::new(radio_init, bt_dev, Default::default())
+        .expect("Failed to init portal BLE connector");
     let ble_ctrl: ExternalController<_, 4> = ExternalController::new(ble_conn);
     let mut bd_addr_bytes = [0u8; 6];
     trng.fill_bytes(&mut bd_addr_bytes);
@@ -477,48 +786,42 @@ async fn scan_ble_burst<'d>(
     let mut ble_resources: HostResources<DefaultPacketPool, 0, 0> = HostResources::new();
     let ble_stack = trouble_host::new(ble_ctrl, &mut ble_resources)
         .set_random_address(Address::random(bd_addr_bytes))
-        .set_random_generator_seed(trng);
+        .set_random_generator_seed(&mut trng);
     let Host {
         central,
-        runner: mut ble_runner_inst,
+        runner: mut ble_runner,
         ..
     } = ble_stack.build();
     let mut scanner = Scanner::new(central);
-    let ble_handler = PortalBleHandler { cache };
+    let ble_handler = PortalBleHandler { cache: &ble_cache };
 
-    let mut scan_cfg = ScanConfig::default();
-    scan_cfg.active = false;
-    scan_cfg.interval = Duration::from_millis(200);
-    scan_cfg.window = Duration::from_millis(30);
+    // 2-second active BLE discovery snapshot with 100% radio access before starting Wi-Fi
+    {
+        let mut init_cfg = ScanConfig::default();
+        init_cfg.active = true;
+        init_cfg.interval = Duration::from_millis(120);
+        init_cfg.window = Duration::from_millis(60);
 
-    let scan_op = async {
-        let _scan_session = scanner.scan(&scan_cfg).await;
-        Timer::after(Duration::from_millis(duration_ms)).await;
-    };
-    let run_op = async {
-        let _ = ble_runner_inst.run_with_handler(&ble_handler).await;
-    };
-    embassy_futures::select::select(scan_op, run_op).await;
-}
+        let pre_scan = async {
+            let _session = scanner.scan(&init_cfg).await;
+            Timer::after(Duration::from_millis(2000)).await;
+        };
+        let pre_run = async {
+            let _ = ble_runner.run_with_handler(&ble_handler).await;
+        };
+        embassy_futures::select::select(pre_scan, pre_run).await;
+    }
 
-pub async fn run_wifi_portal<'d>(
-    radio_init: &'d Controller<'d>,
-    wifi_dev: WIFI<'d>,
-    bt_dev: BT<'d>,
-    trng: Trng,
-    store_mutex: &'d Mutex<NoopRawMutex, OpenPkeStore<'d>>,
-    lock_relay: &'d mut Output<'d>,
-    unlock_relay: &'d mut Output<'d>,
-    status_led: &'d mut Output<'d>,
-    mode_btn: &'d Input<'d>,
-    wdt: &'d mut Wdt<esp_hal::peripherals::TIMG1<'d>>,
-) -> ! {
-    info!("Starting Wi-Fi SoftAP Dashboard Mode + BLE Coexistence Scanner (160 MHz)...");
+    let portal_scan_active = core::sync::atomic::AtomicBool::new(false);
+
+    let (ap_ssid, ap_pass) = derive_ap_credentials();
+    let api_token = generate_api_token(&mut trng);
 
     let ap_cfg = AccessPointConfig::default()
-        .with_ssid("OpenPKE-Setup".into())
+        .with_ssid(ap_ssid.as_str().into())
+        .with_password(ap_pass.as_str().into())
         .with_channel(6)
-        .with_auth_method(AuthMethod::None);
+        .with_auth_method(AuthMethod::Wpa2Personal);
 
     let (mut wifi_ctrl, interfaces) =
         esp_radio::wifi::new(radio_init, wifi_dev, WifiConfig::default())
@@ -534,41 +837,42 @@ pub async fn run_wifi_portal<'d>(
         fn esp_wifi_set_max_tx_power(power: i8) -> i32;
     }
     unsafe {
-        esp_wifi_set_max_tx_power(34);
+        esp_wifi_set_max_tx_power(52);
     }
-    info!("SoftAP 'OpenPKE-Setup' active at http://192.168.4.1");
+    info!("Free heap after SoftAP start: {} bytes", esp_alloc::HEAP.free());
+    info!(
+        "SoftAP '{}' (WPA2: '{}') active at http://192.168.4.1",
+        ap_ssid.as_str(),
+        ap_pass.as_str()
+    );
 
-    // Initialize BLE coexistence observer for Watch Discovery (/api/ble/scan) & RSSI Measure (/api/rssi/measure)
-    let ble_cache = {
-        let st = store_mutex.lock().await;
-        RefCell::new(PortalBleCache {
-            irks: st.irks,
-            passive_keys: st.passive_keys,
-            nearby: [ScannedBleDevice::empty(); 16],
-            last_paired_rssi: None,
-            last_paired_name: [0; 24],
-            last_paired_name_len: 0,
-            last_paired_ms: 0,
-        })
-    };
 
-    let bt_cell = RefCell::new(bt_dev);
-    let trng_cell = RefCell::new(trng);
 
     let mut seed_bytes = [0u8; 8];
-    trng_cell.borrow_mut().fill_bytes(&mut seed_bytes);
+    trng.fill_bytes(&mut seed_bytes);
     let seed = u64::from_le_bytes(seed_bytes);
 
     let net_cfg = NetConfig::ipv4_static(StaticConfigV4 {
         address: Ipv4Cidr::new(Ipv4Address::new(192, 168, 4, 1), 24),
-        gateway: Some(Ipv4Address::new(192, 168, 4, 1)),
+        gateway: None,
         dns_servers: Default::default(),
     });
 
-    let mut stack_resources = StackResources::<8>::new();
-    let (stack, mut runner) = embassy_net::new(interfaces.ap, net_cfg, &mut stack_resources, seed);
+    let mut stack_resources = StackResources::<12>::new();
+    let dhcp_l2_ch: embassy_sync::channel::Channel<NoopRawMutex, DhcpL2Frame, 2> =
+        embassy_sync::channel::Channel::new();
+    let dhcp_l2_waker = embassy_sync::waitqueue::AtomicWaker::new();
+    let ap_driver = L2InjectDriver {
+        inner: interfaces.ap,
+        rx: dhcp_l2_ch.receiver(),
+        waker: &dhcp_l2_waker,
+    };
+    let (stack, mut runner) = embassy_net::new(ap_driver, net_cfg, &mut stack_resources, seed);
 
     let wdt_cell = RefCell::new(wdt);
+    let lock_cell = RefCell::new(lock_relay);
+    let unlock_cell = RefCell::new(unlock_relay);
+    let ota_sector_buf = RefCell::new([0xFFu8; 4096]);
     let ap_deadline_ms: Mutex<NoopRawMutex, u64> = Mutex::new(180_000);
     let vehicle_locked: Mutex<NoopRawMutex, bool> = Mutex::new(true);
     let boot_instant = Instant::now();
@@ -576,7 +880,7 @@ pub async fn run_wifi_portal<'d>(
     let net_and_services = async {
         join(
             async { runner.run().await },
-            join(run_dhcp_server(stack), run_dns_server(stack)),
+            join(run_dhcp_server(stack, dhcp_l2_ch.sender(), &dhcp_l2_waker), run_dns_server(stack)),
         )
         .await;
     };
@@ -597,7 +901,7 @@ pub async fn run_wifi_portal<'d>(
             // Long-press GPIO 9 (3s) exits Wi-Fi mode back to BLE PKE
             if mode_btn.is_low() {
                 let start = *press_start.get_or_insert_with(Instant::now);
-                if Instant::now().duration_since(start) >= Duration::from_secs(3) {
+                if Instant::now().duration_since(start) >= Duration::from_secs(1) {
                     info!("GPIO 9 held 3s -> Exiting Wi-Fi mode back to BLE PKE...");
                     {
                         let mut st = store_mutex.lock().await;
@@ -625,19 +929,37 @@ pub async fn run_wifi_portal<'d>(
         }
     };
 
-    let http_server = async {
-        let mut rx_buf = [0u8; 4096];
+    async fn serve_http_worker<'d>(
+        stack: embassy_net::Stack<'_>,
+        store_mutex: &'d Mutex<NoopRawMutex, OpenPkeStore<'d>>,
+        ble_cache: &RefCell<PortalBleCache>,
+        portal_scan_active: &core::sync::atomic::AtomicBool,
+        wdt_cell: &RefCell<&'d mut Wdt<esp_hal::peripherals::TIMG1<'d>>>,
+        lock_cell: &RefCell<&'d mut Output<'d>>,
+        unlock_cell: &RefCell<&'d mut Output<'d>>,
+        ota_sector_buf: &RefCell<[u8; 4096]>,
+        ap_deadline_ms: &Mutex<NoopRawMutex, u64>,
+        vehicle_locked: &Mutex<NoopRawMutex, bool>,
+        boot_instant: Instant,
+        api_token: &str,
+        ap_pass: &str,
+    ) {
+        let mut rx_buf = [0u8; 1024];
         let mut tx_buf = [0u8; 4096];
-        let mut req_buf = [0u8; 2048];
+        let mut req_buf = [0u8; 1536];
+        stack.wait_config_up().await;
 
         loop {
             let mut socket = TcpSocket::new(stack, &mut rx_buf, &mut tx_buf);
-            socket.set_timeout(Some(Duration::from_secs(15)));
+            socket.set_timeout(Some(Duration::from_secs(3)));
 
+            info!("HTTP worker listening on :80");
             if socket.accept(80).await.is_err() {
+                Timer::after(Duration::from_millis(10)).await;
                 continue;
             }
 
+            info!("TCP client accepted on :80");
             let mut total = 0usize;
             let mut hdr_end = None;
             while total < req_buf.len() {
@@ -663,6 +985,7 @@ pub async fn run_wifi_portal<'d>(
 
             let mut method_buf = StringBuf::<16>::new();
             let mut path_buf = StringBuf::<96>::new();
+            let mut auth_tok_buf = StringBuf::<40>::new();
             let mut host_is_foreign = false;
             let mut content_length = 0usize;
             {
@@ -679,6 +1002,8 @@ pub async fn run_wifi_portal<'d>(
                         let val = v.trim();
                         if key.eq_ignore_ascii_case("content-length") {
                             content_length = val.parse().unwrap_or(0);
+                        } else if key.eq_ignore_ascii_case("x-api-token") {
+                            let _ = auth_tok_buf.write_str(val);
                         } else if key.eq_ignore_ascii_case("host")
                             && !val.starts_with("192.168.4.1")
                         {
@@ -689,9 +1014,25 @@ pub async fn run_wifi_portal<'d>(
             }
             let method = method_buf.as_str();
             let path = path_buf.as_str();
+            let is_authorized = auth_tok_buf.as_str() == api_token;
+
+            // C2: Require valid API token on all state-mutating /api/* routes (except /api/auth)
+            if path.starts_with("/api/") && method != "GET" && path != "/api/auth" && !is_authorized {
+                write_http_response(
+                    &mut socket,
+                    "401 Unauthorized",
+                    "application/json",
+                    br#"{"error":"unauthorized"}"#,
+                )
+                .await;
+                Timer::after(Duration::from_millis(25)).await;
+                socket.close();
+                continue;
+            }
 
             // Captive portal probe intercept (iOS CNA, Android connectivitycheck, Windows NCSI)
             if method == "GET"
+                && !path.starts_with("/api/")
                 && (host_is_foreign
                     || path == "/generate_204"
                     || path == "/gen_204"
@@ -709,6 +1050,7 @@ pub async fn run_wifi_portal<'d>(
 
             // Streaming ECDSA P-256 + SHA-256 OTA Firmware Upload (`POST /api/ota`)
             if method == "POST" && path == "/api/ota" {
+                socket.set_timeout(Some(Duration::from_secs(15)));
                 wdt_cell.borrow_mut().feed();
                 if content_length <= 64 || content_length > OTA_SLOT_SIZE {
                     write_http_response(
@@ -738,27 +1080,29 @@ pub async fn run_wifi_portal<'d>(
                 let mut sig_bytes = [0u8; 64];
                 let mut sig_filled = 0usize;
                 let mut written = 0usize;
-                let mut page_buf = [0xFFu8; 256];
-                let mut page_fill = 0usize;
+                let mut sector_buf = ota_sector_buf.borrow_mut();
+                sector_buf.fill(0xFF);
+                let mut sector_fill = 0usize;
                 let mut flash_err = false;
 
                 let initial_body = &req_buf[body_start..total];
                 for &b in initial_body {
                     if written < fw_len {
                         hasher.update([b]);
-                        page_buf[page_fill] = b;
-                        page_fill += 1;
+                        sector_buf[sector_fill] = b;
+                        sector_fill += 1;
                         written += 1;
-                        if page_fill == 256 {
-                            let addr = target_offset + (written - 256) as u32;
+                        if sector_fill == 4096 {
+                            let addr = target_offset + (written - 4096) as u32;
                             let _st = store_mutex.lock().await;
                             let mut flash = esp_storage::FlashStorage::new(unsafe {
                                 esp_hal::peripherals::FLASH::steal()
                             });
-                            if flash.write(addr, &page_buf).is_err() {
+                            if flash.write(addr, &*sector_buf).is_err() {
                                 flash_err = true;
                             }
-                            page_fill = 0;
+                            sector_buf.fill(0xFF);
+                            sector_fill = 0;
                         }
                     } else if sig_filled < 64 {
                         sig_bytes[sig_filled] = b;
@@ -778,20 +1122,21 @@ pub async fn run_wifi_portal<'d>(
                             for &b in &stream_buf[..n] {
                                 if written < fw_len {
                                     hasher.update([b]);
-                                    page_buf[page_fill] = b;
-                                    page_fill += 1;
+                                    sector_buf[sector_fill] = b;
+                                    sector_fill += 1;
                                     written += 1;
-                                    if page_fill == 256 {
-                                        let addr = target_offset + (written - 256) as u32;
+                                    if sector_fill == 4096 {
+                                        let addr = target_offset + (written - 4096) as u32;
                                         let _st = store_mutex.lock().await;
                                         let mut flash = esp_storage::FlashStorage::new(unsafe {
                                             esp_hal::peripherals::FLASH::steal()
                                         });
-                                        if flash.write(addr, &page_buf).is_err() {
+                                        if flash.write(addr, &*sector_buf).is_err() {
                                             flash_err = true;
                                             break;
                                         }
-                                        page_fill = 0;
+                                        sector_buf.fill(0xFF);
+                                        sector_fill = 0;
                                     }
                                 } else if sig_filled < 64 {
                                     sig_bytes[sig_filled] = b;
@@ -802,13 +1147,13 @@ pub async fn run_wifi_portal<'d>(
                     }
                 }
 
-                if !flash_err && page_fill > 0 {
-                    let addr = target_offset + (written - page_fill) as u32;
+                if !flash_err && sector_fill > 0 {
+                    let addr = target_offset + (written - sector_fill) as u32;
                     let _st = store_mutex.lock().await;
                     let mut flash = esp_storage::FlashStorage::new(unsafe {
                         esp_hal::peripherals::FLASH::steal()
                     });
-                    if flash.write(addr, &page_buf[..page_fill]).is_err() {
+                    if flash.write(addr, &*sector_buf).is_err() {
                         flash_err = true;
                     }
                 }
@@ -819,19 +1164,19 @@ pub async fn run_wifi_portal<'d>(
                         &mut socket,
                         "500 Internal Server Error",
                         "application/json",
-                        b"{\"error\":\"flash failed\"}",
+                        br#"{"error":"flash failed"}"#,
                     )
                     .await;
                     socket.close();
                     continue;
                 }
 
-                let digest = hasher.finalize();
+                // C5: Single-hash ECDSA P-256 verification over the running SHA-256 digest
                 let sig_ok = match (
                     VerifyingKey::from_sec1_bytes(&OTA_PUBKEY),
                     Signature::from_slice(&sig_bytes),
                 ) {
-                    (Ok(vk), Ok(sig)) => vk.verify(&digest, &sig).is_ok(),
+                    (Ok(vk), Ok(sig)) => vk.verify_digest(hasher, &sig).is_ok(),
                     _ => false,
                 };
 
@@ -884,13 +1229,33 @@ pub async fn run_wifi_portal<'d>(
 
             match (method, path) {
                 ("GET", "/") | ("GET", "/index.html") => {
-                    write_http_response(
-                        &mut socket,
-                        "200 OK",
-                        "text/html; charset=utf-8",
-                        INDEX_HTML.as_bytes(),
-                    )
-                    .await;
+                    let mut hdr = StringBuf::<320>::new();
+                    let _ = write!(
+                        hdr,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nSet-Cookie: openpke_tok={}; Path=/; SameSite=Strict\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+                        INDEX_HTML.len(),
+                        api_token
+                    );
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(INDEX_HTML.as_bytes()).await;
+                    let _ = socket.flush().await;
+                    Timer::after(Duration::from_millis(150)).await;
+                }
+                ("POST", "/api/auth") => {
+                    if parse_json_str(body, "password") == Some(ap_pass) {
+                        let mut resp = StringBuf::<96>::new();
+                        let _ = write!(resp, "{{\"token\":\"{}\"}}", api_token);
+                        write_http_response(&mut socket, "200 OK", "application/json", resp.as_bytes())
+                            .await;
+                    } else {
+                        write_http_response(
+                            &mut socket,
+                            "401 Unauthorized",
+                            "application/json",
+                            b"{\"error\":\"invalid password\"}",
+                        )
+                        .await;
+                    }
                 }
                 ("GET", "/api/status") => {
                     let mut json = StringBuf::<4096>::new();
@@ -899,11 +1264,17 @@ pub async fn run_wifi_portal<'d>(
                     let deadline_s = (*ap_deadline_ms.lock().await) / 1000;
                     let rem = deadline_s.saturating_sub(elapsed_s);
 
+                    let (last_rssi_opt, last_dev_buf, last_dev_len) = {
+                        let c = ble_cache.borrow();
+                        (c.last_paired_rssi, c.last_paired_name, c.last_paired_name_len)
+                    };
+                    let last_dev_str = core::str::from_utf8(&last_dev_buf[..last_dev_len as usize]).unwrap_or("");
+
                     let st = store_mutex.lock().await;
                     let slot = active_ota_slot();
                     let _ = write!(
                         json,
-                        "{{\"locked\":{},\"mode\":\"ap\",\"ap_remaining\":{},\"unlock_dbm\":{},\"lock_dbm\":{},\"lock_delay\":{},\"adaptive_scan\":{},\"fw_version\":\"OpenPKE v{}\",\"fw_slot\":\"ota_{} • Verified\",\"devices\":[",
+                        "{{\"locked\":{},\"mode\":\"ap\",\"ap_remaining\":{},\"unlock_dbm\":{},\"lock_dbm\":{},\"lock_delay\":{},\"adaptive_scan\":{},\"fw_version\":\"OpenPKE v{}\",\"fw_slot\":\"ota_{} • Verified\",",
                         locked,
                         rem,
                         st.settings.unlock_rssi,
@@ -913,6 +1284,14 @@ pub async fn run_wifi_portal<'d>(
                         env!("CARGO_PKG_VERSION"),
                         slot
                     );
+                    if let Some(lr) = last_rssi_opt {
+                        let _ = write!(json, "\"lastRssi\":{},\"lastDeviceName\":\"", lr);
+                        write_json_escaped(&mut json, last_dev_str);
+                        let _ = json.write_str("\",");
+                    } else {
+                        let _ = json.write_str("\"lastRssi\":null,\"lastDeviceName\":null,");
+                    }
+                    let _ = json.write_str("\"devices\":[");
 
                     let mut first = true;
                     for i in 0..MAX_IRK_DEVICES {
@@ -922,16 +1301,17 @@ pub async fn run_wifi_portal<'d>(
                             }
                             first = false;
                             let d = &st.irks[i];
+                            let _ = write!(json, "{{\"id\":\"irk-{}\",\"name\":\"", i);
+                            write_json_escaped(&mut json, d.name_str());
                             let _ = write!(
                                 json,
-                                "{{\"id\":\"irk-{}\",\"name\":\"{}\",\"type\":\"irk\",\"identifier\":\"{:02X}{:02X}:{:02X}{:02X}\",\"slot\":{},\"enabled\":true,\"rssi\":null}}",
-                                i,
-                                d.name_str(),
+                                "\",\"type\":\"irk\",\"identifier\":\"{:02X}{:02X}:{:02X}{:02X}\",\"slot\":{},\"enabled\":{},\"rssi\":null}}",
                                 d.irk[0],
                                 d.irk[1],
                                 d.irk[14],
                                 d.irk[15],
-                                i + 1
+                                i + 1,
+                                d.enabled
                             );
                         }
                     }
@@ -944,18 +1324,19 @@ pub async fn run_wifi_portal<'d>(
                             let pk = &st.passive_keys[i];
                             let name = core::str::from_utf8(&pk.name[..pk.name_len as usize])
                                 .unwrap_or("Beacon");
+                            let _ = write!(json, "{{\"id\":\"pas-{}\",\"name\":\"", i);
+                            write_json_escaped(&mut json, name);
                             let _ = write!(
                                 json,
-                                "{{\"id\":\"pas-{}\",\"name\":\"{}\",\"type\":\"passive\",\"identifier\":\"{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}\",\"slot\":{},\"enabled\":true,\"rssi\":null}}",
-                                i,
-                                name,
+                                "\",\"type\":\"passive\",\"identifier\":\"{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}\",\"slot\":{},\"enabled\":{},\"rssi\":null}}",
                                 pk.mac[5],
                                 pk.mac[4],
                                 pk.mac[3],
                                 pk.mac[2],
                                 pk.mac[1],
                                 pk.mac[0],
-                                i + 1
+                                i + 1,
+                                pk.enabled
                             );
                         }
                     }
@@ -965,17 +1346,17 @@ pub async fn run_wifi_portal<'d>(
                 }
                 ("POST", "/api/unlock") => {
                     *vehicle_locked.lock().await = false;
-                    unlock_relay.set_low();
+                    unlock_cell.borrow_mut().set_low();
                     Timer::after(Duration::from_millis(400)).await;
-                    unlock_relay.set_high();
+                    unlock_cell.borrow_mut().set_high();
                     write_http_response(&mut socket, "200 OK", "application/json", b"{\"ok\":true}")
                         .await;
                 }
                 ("POST", "/api/lock") => {
                     *vehicle_locked.lock().await = true;
-                    lock_relay.set_low();
+                    lock_cell.borrow_mut().set_low();
                     Timer::after(Duration::from_millis(400)).await;
-                    lock_relay.set_high();
+                    lock_cell.borrow_mut().set_high();
                     write_http_response(&mut socket, "200 OK", "application/json", b"{\"ok\":true}")
                         .await;
                 }
@@ -1000,79 +1381,81 @@ pub async fn run_wifi_portal<'d>(
                     write_http_response(&mut socket, "200 OK", "application/json", b"{\"ok\":true}")
                         .await;
                 }
-                ("GET", "/api/ble/scan") => {
-                    wdt_cell.borrow_mut().feed();
-                    scan_ble_burst(
-                        radio_init,
-                        &mut *bt_cell.borrow_mut(),
-                        &mut *trng_cell.borrow_mut(),
-                        &ble_cache,
-                        1200,
-                    )
-                    .await;
-                    let now_ms = Instant::now().as_millis();
+                ("GET", "/api/ble/cached") => {
                     let c = ble_cache.borrow();
                     let mut json = StringBuf::<2048>::new();
-                    let _ = json.write_str("{\"devices\":[");
-                    let mut first = true;
-                    for d in &c.nearby {
-                        if d.active && now_ms.saturating_sub(d.last_seen_ms) <= 20_000 {
-                            if !first {
-                                let _ = json.write_str(",");
-                            }
-                            first = false;
-                            let name = core::str::from_utf8(&d.name[..d.name_len as usize])
-                                .unwrap_or("")
-                                .trim();
-                            let _ = write!(
-                                json,
-                                "{{\"mac\":\"{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}\",\"name\":\"{}\",\"rssi\":{}}}",
-                                d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5], name, d.rssi
-                            );
-                        }
-                    }
-                    let _ = json.write_str("]}");
+                    format_nearby_json(&c, &mut json);
                     write_http_response(&mut socket, "200 OK", "application/json", json.as_bytes())
                         .await;
                 }
-                ("POST", "/api/rssi/measure") => {
+                ("GET", "/api/ble/scan") => {
+                    socket.set_timeout(Some(Duration::from_secs(10)));
                     wdt_cell.borrow_mut().feed();
-                    scan_ble_burst(
-                        radio_init,
-                        &mut *bt_cell.borrow_mut(),
-                        &mut *trng_cell.borrow_mut(),
-                        &ble_cache,
-                        1800,
-                    )
-                    .await;
-                    let now_ms = Instant::now().as_millis();
+                    ble_cache.borrow_mut().nearby = [ScannedBleDevice::empty(); 16];
+                    portal_scan_active.store(true, core::sync::atomic::Ordering::Release);
+                    Timer::after(Duration::from_millis(3000)).await;
+                    portal_scan_active.store(false, core::sync::atomic::Ordering::Release);
+                    Timer::after(Duration::from_millis(40)).await;
                     let c = ble_cache.borrow();
-                    if let Some(rssi) = c.last_paired_rssi {
-                        if now_ms.saturating_sub(c.last_paired_ms) <= 10_000 {
-                            let name = core::str::from_utf8(
-                                &c.last_paired_name[..c.last_paired_name_len as usize],
-                            )
-                            .unwrap_or("Paired key");
-                            let mut resp = StringBuf::<128>::new();
-                            let _ = write!(resp, "{{\"rssi\":{},\"name\":\"{}\"}}", rssi, name);
-                            write_http_response(
-                                &mut socket,
-                                "200 OK",
-                                "application/json",
-                                resp.as_bytes(),
-                            )
-                            .await;
-                            socket.close();
-                            continue;
-                        }
+                    let mut json = StringBuf::<2048>::new();
+                    format_nearby_json(&c, &mut json);
+                    write_http_response(&mut socket, "200 OK", "application/json", json.as_bytes())
+                        .await;
+                }
+                ("POST", "/api/rssi/measure") | ("POST", "/api/live-rssi") => {
+                    socket.set_timeout(Some(Duration::from_secs(10)));
+                    wdt_cell.borrow_mut().feed();
+                    {
+                        let mut c = ble_cache.borrow_mut();
+                        c.rssi_sample_count = 0;
+                        c.rssi_burst_active = true;
                     }
-                    write_http_response(
-                        &mut socket,
-                        "200 OK",
-                        "application/json",
-                        b"{\"rssi\":null}",
-                    )
-                    .await;
+                    portal_scan_active.store(true, core::sync::atomic::Ordering::Release);
+                    Timer::after(Duration::from_millis(3000)).await;
+                    portal_scan_active.store(false, core::sync::atomic::Ordering::Release);
+                    Timer::after(Duration::from_millis(40)).await;
+                    let mut c = ble_cache.borrow_mut();
+                    c.rssi_burst_active = false;
+                    let count = c.rssi_sample_count;
+                    if count > 0 {
+                        let samples = &mut c.rssi_samples[..count];
+                        for i in 1..count {
+                            let key = samples[i];
+                            let mut j = i;
+                            while j > 0 && samples[j - 1] > key {
+                                samples[j] = samples[j - 1];
+                                j -= 1;
+                            }
+                            samples[j] = key;
+                        }
+                        let median = samples[count / 2];
+                        c.last_paired_rssi = Some(median);
+                        let name = core::str::from_utf8(
+                            &c.last_paired_name[..c.last_paired_name_len as usize],
+                        )
+                        .unwrap_or("Authorized key");
+                        let mut resp = StringBuf::<128>::new();
+                        let _ = write!(
+                            resp,
+                            "{{\"rssi\":{},\"samples\":{},\"name\":\"{}\"}}",
+                            median, count, name
+                        );
+                        write_http_response(
+                            &mut socket,
+                            "200 OK",
+                            "application/json",
+                            resp.as_bytes(),
+                        )
+                        .await;
+                    } else {
+                        write_http_response(
+                            &mut socket,
+                            "200 OK",
+                            "application/json",
+                            b"{\"rssi\":null}",
+                        )
+                        .await;
+                    }
                 }
                 ("POST", "/api/devices/passive") => {
                     if let (Some(name), Some(mac_str)) =
@@ -1123,6 +1506,7 @@ pub async fn run_wifi_portal<'d>(
                 ("PUT", p) if p.starts_with("/api/devices/") => {
                     let id = &p["/api/devices/".len()..];
                     let new_name = parse_json_str(body, "name");
+                    let new_enabled = parse_json_bool(body, "enabled");
                     let mut st = store_mutex.lock().await;
                     if let Some(idx_str) = id.strip_prefix("irk-") {
                         if let Ok(idx) = idx_str.parse::<usize>() {
@@ -1130,6 +1514,9 @@ pub async fn run_wifi_portal<'d>(
                                 let mut dev = st.irks[idx];
                                 if let Some(n) = new_name {
                                     dev.set_name(n);
+                                }
+                                if let Some(en) = new_enabled {
+                                    dev.enabled = en;
                                 }
                                 let _ = st.upsert_irk(dev).await;
                                 ble_cache.borrow_mut().irks = st.irks;
@@ -1145,6 +1532,9 @@ pub async fn run_wifi_portal<'d>(
                                     pk.name = [0; 24];
                                     pk.name[..l].copy_from_slice(&b[..l]);
                                     pk.name_len = l as u8;
+                                }
+                                if let Some(en) = new_enabled {
+                                    pk.enabled = en;
                                 }
                                 let _ = st.upsert_passive_key(pk).await;
                                 ble_cache.borrow_mut().passive_keys = st.passive_keys;
@@ -1164,16 +1554,23 @@ pub async fn run_wifi_portal<'d>(
                         }
                     } else if let Some(idx_str) = id.strip_prefix("pas-") {
                         if let Ok(idx) = idx_str.parse::<usize>() {
-                            if idx < MAX_PASSIVE_KEYS {
-                                let mut empty = PassiveKey::empty();
-                                empty.mac = st.passive_keys[idx].mac;
-                                let _ = st.upsert_passive_key(empty).await;
-                                ble_cache.borrow_mut().passive_keys = st.passive_keys;
-                            }
+                            st.delete_passive_key(idx).await;
+                            ble_cache.borrow_mut().passive_keys = st.passive_keys;
                         }
                     }
                     write_http_response(&mut socket, "200 OK", "application/json", b"{\"ok\":true}")
                         .await;
+                }
+                ("POST", "/api/factory-reset") => {
+                    {
+                        let mut st = store_mutex.lock().await;
+                        st.factory_reset().await;
+                    }
+                    write_http_response(&mut socket, "200 OK", "application/json", b"{\"ok\":true}")
+                        .await;
+                    socket.close();
+                    Timer::after(Duration::from_millis(400)).await;
+                    software_reset();
                 }
                 ("POST", "/api/pair/irk") => {
                     crate::set_next_boot_cmd(2);
@@ -1185,10 +1582,10 @@ pub async fn run_wifi_portal<'d>(
                 }
                 ("POST", "/api/ap/extend") => {
                     let mut dl = ap_deadline_ms.lock().await;
-                    *dl += 180_000;
-                    let rem = dl
-                        .saturating_sub(Instant::now().duration_since(boot_instant).as_millis())
-                        / 1000;
+                    let now_ms = Instant::now().duration_since(boot_instant).as_millis();
+                    let max_dl = now_ms + 900_000; // C2: cap max remaining AP session to 15 minutes
+                    *dl = (*dl + 180_000).min(max_dl);
+                    let rem = dl.saturating_sub(now_ms) / 1000;
                     let mut resp = StringBuf::<64>::new();
                     let _ = write!(resp, "{{\"ap_remaining\":{}}}", rem);
                     write_http_response(&mut socket, "200 OK", "application/json", resp.as_bytes())
@@ -1226,15 +1623,80 @@ pub async fn run_wifi_portal<'d>(
                 }
             }
 
+            Timer::after(Duration::from_millis(25)).await;
             socket.close();
         }
+    }
+
+    let portal_ble_task = async {
+        let mut scan_cfg = ScanConfig::default();
+        scan_cfg.active = true;
+        scan_cfg.interval = Duration::from_millis(160);
+        scan_cfg.window = Duration::from_millis(50);
+
+        let scan_ctrl = async {
+            loop {
+                if !portal_scan_active.load(core::sync::atomic::Ordering::Acquire) {
+                    Timer::after(Duration::from_millis(100)).await;
+                    continue;
+                }
+                {
+                    let Ok(_session) = scanner.scan(&scan_cfg).await else {
+                        Timer::after(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    let started = Instant::now();
+                    while Instant::now().duration_since(started) < Duration::from_millis(1200) {
+                        Timer::after(Duration::from_millis(100)).await;
+                        if !portal_scan_active.load(core::sync::atomic::Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+
+        let host_loop = async {
+            loop {
+                if let Err(e) = ble_runner.run_with_handler(&ble_handler).await {
+                    warn!("Portal BLE runner error: {:?}", e);
+                    Timer::after(Duration::from_millis(200)).await;
+                }
+            }
+        };
+
+        join(scan_ctrl, host_loop).await;
     };
 
-    join4(
+    let call_worker = || {
+        serve_http_worker(
+            stack,
+            store_mutex,
+            &ble_cache,
+            &portal_scan_active,
+            &wdt_cell,
+            &lock_cell,
+            &unlock_cell,
+            &ota_sector_buf,
+            &ap_deadline_ms,
+            &vehicle_locked,
+            boot_instant,
+            api_token.as_str(),
+            ap_pass.as_str(),
+        )
+    };
+
+    let http_pool = embassy_futures::join::join3(
+        call_worker(),
+        call_worker(),
+        call_worker(),
+    );
+
+    embassy_futures::join::join4(
         net_and_services,
         housekeeping,
-        http_server,
-        async { core::future::pending::<()>().await },
+        portal_ble_task,
+        http_pool,
     )
     .await;
     unreachable!()

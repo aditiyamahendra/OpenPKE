@@ -1,8 +1,8 @@
-use std::env;
-use std::fs;
-use std::path::Path;
+use std::{env, fs, path::Path};
 
 fn main() {
+    println!("cargo:rerun-if-changed=index.html");
+
     println!("cargo:rustc-link-arg=-Tlinkall.x");
     println!("cargo:rerun-if-changed=Cargo.toml");
 
