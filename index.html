@@ -1114,7 +1114,7 @@
     display: none;
   }
 
-  /* Step List in IRK Handoff */
+  /* Pairing Step List */
   .step-list {
     padding: 14px 16px;
     display: flex;
@@ -1260,7 +1260,7 @@
         </div>
         <div class="conn-pill" id="connPill">
           <span class="conn-dot ap" id="connDot"></span>
-          <span class="num" id="connText">AP • 03:00</span>
+          <span class="num" id="connText">Setup • 03:00</span>
         </div>
       </div>
 
@@ -1290,11 +1290,11 @@
     <div class="card" id="deviceList">
       <div class="empty-state">
         <strong>No Paired Devices</strong>
-        <span>Tap + Pair to add a watch, beacon, or bonded phone.</span>
+        <span>Tap + Pair to add a phone, watch, or key fob.</span>
       </div>
     </div>
     <div class="section-footer">
-      Supports up to 30 bonded IRK phones and 30 passive BLE watches or beacons.
+      Supports up to 30 paired phones and 30 Bluetooth watches or key fobs.
     </div>
   </section>
 
@@ -1405,7 +1405,7 @@
     </div>
 
     <div class="section-footer" style="display: flex; justify-content: space-between; align-items: center;">
-      <span id="saveStateLabel">Enforces 15 dB hysteresis gap.</span>
+      <span id="saveStateLabel">Maintains a 15 dB buffer between unlock and lock zones.</span>
       <button class="sheet-action" id="resetThreshBtn" type="button" style="font-size: 14px;">Reset</button>
     </div>
   </section>
@@ -1415,7 +1415,7 @@
     <h1 class="large-title" id="title-firmware">System &amp; Firmware</h1>
 
     <div class="section-header" style="margin-top: 4px;">
-      <span class="section-title">Direct Hotspot (SoftAP)</span>
+      <span class="section-title">Setup Wi-Fi Hotspot</span>
     </div>
 
     <div class="card">
@@ -1448,15 +1448,15 @@
       </div>
       <div class="list-row">
         <span class="row-label">Active Partition</span>
-        <span class="row-value num" id="fwSlotVal">ota_0 • Verified</span>
+        <span class="row-value num" id="fwSlotVal">Bank A • Verified</span>
       </div>
       <div class="list-row">
-        <span class="row-label">Boot Guard</span>
-        <span class="row-value">3-Boot Rollback Active</span>
+        <span class="row-label">Fail-Safe Recovery</span>
+        <span class="row-value">Automatic Rollback Active</span>
       </div>
       <div class="list-row">
         <div>
-          <div class="row-label">AP Config Timeout</div>
+          <div class="row-label">Setup Session Timeout</div>
           <div class="row-sub num" id="apTimerSub">03:00 remaining</div>
         </div>
         <button class="pill-btn" id="extendApBtn" type="button">Extend +3m</button>
@@ -1464,7 +1464,7 @@
     </div>
 
     <div class="section-header">
-      <span class="section-title">Signed OTA Update</span>
+      <span class="section-title">Firmware Update</span>
     </div>
 
     <div class="card card-pad">
@@ -1472,7 +1472,7 @@
       <div class="list-row" style="padding: 0 0 12px; border-bottom: 0.5px solid var(--sep); margin-bottom: 12px;">
         <div style="min-width: 0; flex: 1;">
           <div class="row-label" id="otaFileName" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">No firmware selected</div>
-          <div class="row-sub" id="otaFileMeta">ECDSA P-256 signed .openpke / .bin image</div>
+          <div class="row-sub" id="otaFileMeta">Select a verified .openpke or .bin update file</div>
         </div>
         <button class="pill-btn" id="chooseOtaBtn" type="button">Choose .openpke</button>
       </div>
@@ -1489,7 +1489,7 @@
     </div>
 
     <div style="margin-top: 20px;">
-      <button class="full-btn destructive" id="rebootBtn" type="button">Restart &amp; Exit AP Mode</button>
+      <button class="full-btn destructive" id="rebootBtn" type="button">Exit Setup &amp; Resume Keyless</button>
     </div>
   </section>
 </main>
@@ -1539,14 +1539,14 @@
 
   <div class="sheet-body">
     <div class="segmented" style="margin-bottom: 18px;" role="tablist">
-      <button class="seg-btn active" id="pairTabWatch" type="button" role="tab" aria-selected="true">Watch / Beacon</button>
-      <button class="seg-btn" id="pairTabPhone" type="button" role="tab" aria-selected="false">Phone (IRK)</button>
+      <button class="seg-btn active" id="pairTabWatch" type="button" role="tab" aria-selected="true">Watch / Fob</button>
+      <button class="seg-btn" id="pairTabPhone" type="button" role="tab" aria-selected="false">Phone</button>
     </div>
 
     <!-- PANE A: WATCH / BEACON -->
     <div class="pane" id="paneWatch">
       <div class="section-header" style="margin-top: 0;">
-        <span class="section-title num" id="passiveSlotLabel">Nearby Devices • 0/30 Slots</span>
+        <span class="section-title num" id="passiveSlotLabel">Nearby Watches &amp; Fobs • 0/30</span>
         <button class="pill-btn" id="refreshBleBtn" type="button">
           <svg id="refreshBleIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
@@ -1558,7 +1558,7 @@
 
       <div class="card" id="nearbyBleList" style="margin-bottom: 18px;">
         <div class="empty-state" style="padding: 18px 16px;">
-          <span>Tap Refresh to scan nearby passive watches and beacons.</span>
+          <span>Tap Refresh to scan for nearby watches and key fobs.</span>
         </div>
       </div>
 
@@ -1572,17 +1572,17 @@
         </div>
         <div class="field-row">
           <label class="field-label" for="passiveMacInput">BLE MAC</label>
-          <input class="field-input num" id="passiveMacInput" type="text" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocomplete="off">
+          <input class="field-input num" id="passiveMacInput" type="text" maxlength="17" placeholder="00:11:22:33:44:55" autocapitalize="characters" autocomplete="off">
         </div>
       </div>
 
-      <button class="full-btn" id="addPassiveBtn" type="button" disabled>Add Passive Key</button>
+      <button class="full-btn" id="addPassiveBtn" type="button" disabled>Add Watch / Fob</button>
     </div>
 
-    <!-- PANE B: PHONE (IRK) -->
+    <!-- PANE B: PHONE -->
     <div class="pane" id="panePhone" hidden>
       <div class="section-header" style="margin-top: 0;">
-        <span class="section-title num" id="irkSlotLabel">Bonded Phones • 0/30 Slots</span>
+        <span class="section-title num" id="irkSlotLabel">Paired Phones • 0/30</span>
       </div>
 
       <!-- View 1: Ready -->
@@ -1591,22 +1591,22 @@
           <div class="handoff-step">
             <div class="step-num">1</div>
             <div class="step-copy">
-              <strong>Live AP Pairing (No Reboot)</strong>
-              <span>OpenPKE advertises <strong>OpenPKE Tracker</strong> over Bluetooth for 30s while keeping this dashboard online.</span>
+              <strong>Start Bluetooth Pairing</strong>
+              <span>Tap Start Pairing below to make <strong>OpenPKE Tracker</strong> discoverable for 30 seconds.</span>
             </div>
           </div>
           <div class="handoff-step">
             <div class="step-num">2</div>
             <div class="step-copy">
-              <strong>Pair in Phone Bluetooth</strong>
-              <span>Open Settings → Bluetooth (or OpenPKE Key) and tap <strong>OpenPKE Tracker</strong>.</span>
+              <strong>Connect on Your Phone</strong>
+              <span>Open your phone's Bluetooth settings (or the OpenPKE Key app) and select <strong>OpenPKE Tracker</strong>.</span>
             </div>
           </div>
           <div class="handoff-step">
             <div class="step-num">3</div>
             <div class="step-copy">
-              <strong>Auto-Save &amp; Confirm</strong>
-              <span>OpenPKE extracts your 16-byte IRK to flash and confirms right here.</span>
+              <strong>Automatic Key Setup</strong>
+              <span>Your phone's digital key is saved automatically and ready for hands-free unlock.</span>
             </div>
           </div>
         </div>
@@ -1614,14 +1614,14 @@
         <div class="card" style="margin-bottom: 16px;">
           <div class="field-row">
             <label class="field-label" for="irkInitialNameInput">Phone Label</label>
-            <input class="field-input" id="irkInitialNameInput" type="text" maxlength="24" placeholder="e.g. Adit's iPhone 11">
+            <input class="field-input" id="irkInitialNameInput" type="text" maxlength="24" placeholder="e.g. My iPhone">
           </div>
         </div>
 
-        <button class="full-btn" id="startIrkPairBtn" type="button">Start Live Pairing (30s)</button>
+        <button class="full-btn" id="startIrkPairBtn" type="button">Start Pairing (30s)</button>
       </div>
 
-      <!-- View 2: Live Advertising / Negotiating -->
+      <!-- View 2: Advertising / Pairing -->
       <div id="irkLiveView" hidden>
         <div class="card card-pad" style="margin-bottom: 16px;">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px;">
@@ -1650,7 +1650,7 @@
             </svg>
           </div>
           <div style="font-size: 20px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 4px;">Phone Paired</div>
-          <div class="num" id="irkSuccessMeta" style="font-size: 13px; color: var(--text-secondary); margin-bottom: 16px;">Saved to IRK Slot 1 • ----:----</div>
+          <div class="num" id="irkSuccessMeta" style="font-size: 13px; color: var(--text-secondary); margin-bottom: 16px;">Saved to Phone Slot 1 • ----:----</div>
 
           <div style="background: var(--card-secondary); border-radius: var(--radius-sub); padding: 4px 12px; display: flex; align-items: center; gap: 10px; text-align: left;">
             <label class="field-label" for="irkSuccessNameInput" style="width: 82px;">Name</label>
@@ -1833,7 +1833,7 @@
       $("connDot").classList.add("ap");
       const m = String(Math.floor(state.apRemaining / 60)).padStart(2, "0");
       const s = String(state.apRemaining % 60).padStart(2, "0");
-      $("connText").textContent = `AP • ${m}:${s}`;
+      $("connText").textContent = `Setup • ${m}:${s}`;
       $("apTimerSub").textContent = `${m}:${s} remaining`;
     }
   }
@@ -1850,12 +1850,12 @@
     const irkCount = state.devices.filter((d) => d.type === "irk").length;
     const passiveCount = state.devices.filter((d) => d.type === "passive").length;
     $("pairedCountLabel").textContent = `Paired Devices • ${state.devices.length}/60`;
-    $("passiveSlotLabel").textContent = `Nearby Devices • ${passiveCount}/30 Slots`;
-    $("irkSlotLabel").textContent = `Bonded Phones • ${irkCount}/30 Slots`;
+    $("passiveSlotLabel").textContent = `Nearby Watches & Fobs • ${passiveCount}/30`;
+    $("irkSlotLabel").textContent = `Paired Phones • ${irkCount}/30`;
 
     const list = $("deviceList");
     if (!state.devices.length) {
-      list.innerHTML = '<div class="empty-state"><strong>No Paired Devices</strong><span>Tap + Pair to add a watch, beacon, or bonded phone.</span></div>';
+      list.innerHTML = '<div class="empty-state"><strong>No Paired Devices</strong><span>Tap + Pair to add a phone, watch, or key fob.</span></div>';
       return;
     }
 
@@ -1869,7 +1869,7 @@
           <div class="dev-main">
             <div class="dev-name">${escapeHtml(d.name)}</div>
             <div class="dev-meta">
-              <span class="tag ${isIrk ? "" : "passive"}">${isIrk ? "IRK" : "Passive"}</span>
+              <span class="tag ${isIrk ? "" : "passive"}">${isIrk ? "Phone" : "Watch / Fob"}</span>
               ${d.enabled === false ? '<span class="tag off">Disabled</span>' : ""}
               <span class="num">${escapeHtml(d.identifier)}</span>
             </div>
@@ -1957,7 +1957,7 @@
   function renderNearbyBleList(found) {
     const box = $("nearbyBleList");
     if (!found.length) {
-      box.innerHTML = '<div class="empty-state" style="padding: 18px 16px;"><span>No passive BLE advertisers detected nearby. Tap Refresh to rescan.</span></div>';
+      box.innerHTML = '<div class="empty-state" style="padding: 18px 16px;"><span>No nearby watches or key fobs found. Tap Refresh to scan again.</span></div>';
       return;
     }
     box.innerHTML = found.map((item) => `
@@ -2027,13 +2027,13 @@
       validatePassiveForm();
       renderDevices();
       closeAllSheets();
-      showToast("Passive key saved");
+      showToast("Watch or fob saved");
     } catch {
-      showToast("Failed to save passive key");
+      showToast("Failed to save device");
     }
   });
 
-  /* Live Phone IRK Pairing in AP Mode */
+  /* Phone Bluetooth Pairing */
   let irkPollTimer = null;
   let irkPairingInFlight = false;
   let pairedIrkDevice = null;
@@ -2044,7 +2044,7 @@
     $("irkLiveView").hidden = true;
     $("irkSuccessCard").hidden = true;
     $("startIrkPairBtn").disabled = false;
-    $("startIrkPairBtn").textContent = "Start Live Pairing (30s)";
+    $("startIrkPairBtn").textContent = "Start Pairing (30s)";
     $("irkLiveTitle").textContent = "Waiting for Phone…";
     $("irkCountdownPill").textContent = "00:30";
   }
@@ -2065,7 +2065,7 @@
   $("startIrkPairBtn").addEventListener("click", async () => {
     const btn = $("startIrkPairBtn");
     btn.disabled = true;
-    btn.textContent = "Starting BLE Window…";
+    btn.textContent = "Starting Pairing…";
     try {
       await api("/api/pair/irk", { method: "POST" });
       irkPairingInFlight = true;
@@ -2083,8 +2083,8 @@
             const rem = Math.max(0, Number(st.remaining || 0));
             $("irkCountdownPill").textContent = `00:${String(rem).padStart(2, "0")}`;
             if (st.state === "connecting") {
-              $("irkLiveTitle").textContent = "Negotiating IRK…";
-              $("irkLiveSub").textContent = "Confirm any Bluetooth pairing prompt on your phone.";
+              $("irkLiveTitle").textContent = "Pairing Phone…";
+              $("irkLiveSub").textContent = "Confirm the Bluetooth pairing request on your phone.";
             }
           } else if (st.state === "success" && st.device) {
             stopIrkPairing(false);
@@ -2103,12 +2103,12 @@
             renderDevices();
 
             pairedIrkDevice = dev;
-            $("irkSuccessMeta").textContent = `Saved to IRK Slot ${dev.slot} • ${dev.identifier}`;
+            $("irkSuccessMeta").textContent = `Saved to Phone Slot ${dev.slot} • ${dev.identifier}`;
             $("irkSuccessNameInput").value = dev.name;
             $("irkInitialNameInput").value = "";
             $("irkLiveView").hidden = true;
             $("irkSuccessCard").hidden = false;
-            showToast("Phone IRK bonded & saved");
+            showToast("Phone paired & saved");
           } else if (st.state === "timeout") {
             stopIrkPairing(false);
             resetIrkViews();
@@ -2116,14 +2116,14 @@
           } else if (st.state === "error") {
             stopIrkPairing(false);
             resetIrkViews();
-            showToast(st.reason === "no_irk" ? "Device provided no IRK" : "Pairing disconnected");
+            showToast(st.reason === "no_irk" ? "Phone did not share a digital key" : "Pairing disconnected");
           }
         } catch {}
       }, 700);
     } catch {
       btn.disabled = false;
-      btn.textContent = "Start Live Pairing (30s)";
-      showToast("Unable to start live pairing");
+      btn.textContent = "Start Pairing (30s)";
+      showToast("Unable to start pairing");
     }
   });
 
@@ -2162,14 +2162,14 @@
     $("detailHeroIcon").className = `hero-icon ${isIrk ? "" : "passive"}`;
     $("detailHeroIcon").innerHTML = isIrk ? phoneSvg() : watchSvg();
     $("detailTypeBadge").className = `tag ${isIrk ? "" : "passive"}`;
-    $("detailTypeBadge").textContent = isIrk ? "Bonded IRK" : "Passive BLE";
+    $("detailTypeBadge").textContent = isIrk ? "Paired Phone" : "Watch / Fob";
 
     $("detailNameInput").value = dev.name;
     $("detailEnableSwitch").checked = dev.enabled !== false;
-    $("detailAuthVal").textContent = isIrk ? "Bonded IRK (16-byte)" : "Passive BLE MAC";
-    $("detailIdLabel").textContent = isIrk ? "IRK Fingerprint" : "MAC Address";
+    $("detailAuthVal").textContent = isIrk ? "Encrypted Phone Key" : "Bluetooth Address";
+    $("detailIdLabel").textContent = isIrk ? "Key ID" : "Bluetooth Address";
     $("detailIdVal").textContent = dev.identifier;
-    $("detailSlotVal").textContent = `${isIrk ? "IRK" : "Passive"} Slot ${dev.slot || 1} of 30`;
+    $("detailSlotVal").textContent = `${isIrk ? "Phone" : "Fob"} Slot ${dev.slot || 1} of 30`;
     $("detailRssiVal").textContent = dev.rssi != null ? `${dev.rssi} dBm` : "-- dBm";
     $("saveDetailBtn").disabled = true;
 
@@ -2316,7 +2316,7 @@
         });
         $("saveStateLabel").textContent = "Saved to flash";
       } catch {
-        $("saveStateLabel").textContent = "Enforces 15 dB hysteresis gap.";
+        $("saveStateLabel").textContent = "Maintains a 15 dB buffer between unlock and lock zones.";
       }
     }, 300);
   }
@@ -2451,15 +2451,15 @@
     }
   });
 
-  /* AP Extend & Signed OTA Update */
+  /* Session Extend & Firmware Update */
   $("extendApBtn").addEventListener("click", async () => {
     try {
       const res = await api("/api/ap/extend", { method: "POST" });
       state.apRemaining = (res && res.ap_remaining) || state.apRemaining + 180;
       renderStatus();
-      showToast("AP session extended +3m");
+      showToast("Session extended +3m");
     } catch {
-      showToast("Failed to extend AP session");
+      showToast("Failed to extend session");
     }
   });
 
@@ -2470,7 +2470,7 @@
     if (!file) return;
     selectedOtaFile = file;
     $("otaFileName").textContent = file.name;
-    $("otaFileMeta").textContent = `${(file.size / 1024).toFixed(1)} KB • ECDSA P-256`;
+    $("otaFileMeta").textContent = `${(file.size / 1024).toFixed(1)} KB • Ready to install`;
     $("installOtaBtn").disabled = false;
   });
 
@@ -2502,7 +2502,7 @@
         $("otaProgressLabel").textContent = "Signature or flash error";
         $("installOtaBtn").disabled = false;
         $("chooseOtaBtn").disabled = false;
-        showToast("OTA verification failed");
+        showToast("Update verification failed");
       }
     };
 
@@ -2510,13 +2510,13 @@
       $("otaProgressLabel").textContent = "Upload interrupted";
       $("installOtaBtn").disabled = false;
       $("chooseOtaBtn").disabled = false;
-      showToast("Connection lost during OTA");
+      showToast("Connection lost during update");
     };
 
     xhr.send(selectedOtaFile);
   });
 
-  /* Two-Step Restart & Exit AP Mode */
+  /* Two-Step Exit Setup Mode */
   let rebootTimer = null;
   $("rebootBtn").addEventListener("click", async () => {
     const btn = $("rebootBtn");
@@ -2528,15 +2528,15 @@
       rebootTimer = setTimeout(() => {
         state.rebootArmed = false;
         btn.classList.remove("armed");
-        btn.textContent = "Restart & Exit AP Mode";
+        btn.textContent = "Exit Setup & Resume Keyless";
       }, 4000);
       return;
     }
     try {
       await api("/api/reboot", { method: "POST" });
       btn.disabled = true;
-      btn.textContent = "Restarting Controller…";
-      showToast("Restarting into BLE mode");
+      btn.textContent = "Resuming Keyless Mode…";
+      showToast("Resuming keyless mode");
     } catch {
       showToast("Controller unreachable");
     }
@@ -2571,7 +2571,7 @@
       renderDevices();
       renderThresholds();
     } catch {
-      /* Standalone / offline fallback uses clean initial defaults */
+      /* Fallback to default values when offline */
     }
   }
 

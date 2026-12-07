@@ -1358,7 +1358,7 @@ pub async fn run_wifi_portal<'d>(
                     let slot = active_ota_slot();
                     let _ = write!(
                         json,
-                        "{{\"locked\":{},\"mode\":\"ap\",\"ap_remaining\":{},\"unlock_dbm\":{},\"lock_dbm\":{},\"lock_delay\":{},\"adaptive_scan\":{},\"fw_version\":\"OpenPKE v{}\",\"fw_slot\":\"ota_{} • Verified\",",
+                        "{{\"locked\":{},\"mode\":\"ap\",\"ap_remaining\":{},\"unlock_dbm\":{},\"lock_dbm\":{},\"lock_delay\":{},\"adaptive_scan\":{},\"fw_version\":\"OpenPKE v{}\",\"fw_slot\":\"Bank {} • Verified\",",
                         locked,
                         rem,
                         st.settings.unlock_rssi,
@@ -1366,7 +1366,7 @@ pub async fn run_wifi_portal<'d>(
                         st.settings.lock_delay_sec,
                         st.settings.auto_lock_enabled,
                         env!("CARGO_PKG_VERSION"),
-                        slot
+                        if slot == 0 { 'A' } else { 'B' }
                     );
                     if let Some(lr) = last_rssi_opt {
                         let _ = write!(json, "\"lastRssi\":{},\"lastDeviceName\":\"", lr);
