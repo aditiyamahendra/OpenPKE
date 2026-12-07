@@ -1415,49 +1415,7 @@
     <h1 class="large-title" id="title-firmware">System &amp; Firmware</h1>
 
     <div class="section-header" style="margin-top: 4px;">
-      <span class="section-title">Router Wi-Fi (Station Mode)</span>
-      <button class="pill-btn" id="scanWifiBtn" type="button">
-        <svg id="scanWifiIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-          <polyline points="21 3 21 9 15 9"></polyline>
-        </svg>
-        Scan
-      </button>
-    </div>
-
-    <div class="card">
-      <div class="list-row">
-        <div>
-          <div class="row-label">Connect to Router</div>
-          <div class="row-sub" id="staStatusSub">Disconnected • openpke.local</div>
-        </div>
-        <label class="ios-switch">
-          <input type="checkbox" id="staEnableSwitch">
-          <span class="switch-track"><span class="switch-knob"></span></span>
-        </label>
-      </div>
-
-      <div id="wifiScanResults" class="scan-list" hidden></div>
-
-      <div class="field-row">
-        <label class="field-label" for="staSsid">Network</label>
-        <input class="field-input" id="staSsid" type="text" maxlength="32" placeholder="2.4 GHz Wi-Fi SSID" autocomplete="off">
-      </div>
-      <div class="field-row">
-        <label class="field-label" for="staPass">Password</label>
-        <input class="field-input" id="staPass" type="password" maxlength="63" placeholder="Router password" autocomplete="off">
-        <button class="sheet-action" id="toggleStaPass" type="button" style="font-size: 14px;">Show</button>
-      </div>
-      <div class="card-pad" style="padding-top: 12px;">
-        <button class="full-btn tinted" id="saveStaBtn" type="button">Save &amp; Connect</button>
-      </div>
-    </div>
-    <div class="section-footer">
-      If the router is unreachable for 15s, OpenPKE falls back to Direct Hotspot so you are never locked out.
-    </div>
-
-    <div class="section-header">
-      <span class="section-title">Direct Hotspot (SoftAP Fallback)</span>
+      <span class="section-title">Direct Hotspot (SoftAP)</span>
     </div>
 
     <div class="card">
@@ -2307,68 +2265,12 @@
     showToast(`Lock set to ${state.lockDbm} dBm`);
   });
 
-  /* Wi-Fi Settings (STA & SoftAP) */
-  $("toggleStaPass").addEventListener("click", () => {
-    const inp = $("staPass");
-    const show = inp.type === "password";
-    inp.type = show ? "text" : "password";
-    $("toggleStaPass").textContent = show ? "Hide" : "Show";
-  });
-
+  /* Wi-Fi Hotspot Settings (SoftAP) */
   $("toggleApPass").addEventListener("click", () => {
     const inp = $("apPass");
     const show = inp.type === "password";
     inp.type = show ? "text" : "password";
     $("toggleApPass").textContent = show ? "Hide" : "Show";
-  });
-
-  $("scanWifiBtn").addEventListener("click", async () => {
-    const icon = $("scanWifiIcon");
-    icon.classList.add("spinning");
-    try {
-      const data = await api("/api/wifi/scan");
-      const nets = (data && data.networks) || [];
-      const box = $("wifiScanResults");
-      box.hidden = false;
-      if (!nets.length) {
-        box.innerHTML = '<div class="scan-item" style="cursor:default; color:var(--text-secondary);">No 2.4 GHz networks found</div>';
-      } else {
-        box.innerHTML = nets.map((n) => `
-          <button class="scan-item" type="button" data-ssid="${escapeHtml(n.ssid)}">
-            <span>${escapeHtml(n.ssid)}</span>
-            <span class="num" style="color:var(--text-secondary);">${n.rssi} dBm</span>
-          </button>`).join("");
-        box.querySelectorAll(".scan-item[data-ssid]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            $("staSsid").value = btn.dataset.ssid;
-            box.hidden = true;
-          });
-        });
-      }
-    } catch {
-      showToast("Wi-Fi scan unavailable");
-    } finally {
-      icon.classList.remove("spinning");
-    }
-  });
-
-  $("saveStaBtn").addEventListener("click", async () => {
-    const enabled = $("staEnableSwitch").checked;
-    const ssid = $("staSsid").value.trim();
-    const password = $("staPass").value;
-    if (enabled && !ssid) {
-      showToast("Enter a router SSID");
-      return;
-    }
-    try {
-      await api("/api/wifi/sta", {
-        method: "POST",
-        body: JSON.stringify({ enabled, ssid, password })
-      });
-      showToast(enabled ? "Router credentials saved" : "Router mode disabled");
-    } catch {
-      showToast("Failed to save router settings");
-    }
   });
 
   $("saveApBtn").addEventListener("click", async () => {
@@ -2503,9 +2405,6 @@
       if (typeof data.adaptive_scan === "boolean") state.adaptiveScan = data.adaptive_scan;
       if (data.fw_version) $("fwVersionVal").textContent = data.fw_version;
       if (data.fw_slot) $("fwSlotVal").textContent = data.fw_slot;
-      if (data.sta_enabled != null) $("staEnableSwitch").checked = Boolean(data.sta_enabled);
-      if (data.sta_ssid) $("staSsid").value = data.sta_ssid;
-      if (data.sta_status) $("staStatusSub").textContent = data.sta_status;
       if (data.ap_ssid) $("apSsid").value = data.ap_ssid;
       const initRssi = typeof data.lastRssi === "number" ? data.lastRssi
         : typeof data.last_rssi === "number" ? data.last_rssi : null;

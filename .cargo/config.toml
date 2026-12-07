@@ -9,3 +9,6 @@ target = "riscv32imc-unknown-none-elf"
 
 [unstable]
 build-std = ["core", "alloc"]
+
+[env]
+ESP_LOG = "info"

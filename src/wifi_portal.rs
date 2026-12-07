@@ -27,7 +27,7 @@ use crate::keyless::KeylessEngine;
 use crate::ota_pubkey::OTA_PUBKEY;
 use crate::storage::{IrkDevice, OpenPkeStore, PassiveKey, MAX_IRK_DEVICES, MAX_PASSIVE_KEYS};
 
-static INDEX_HTML: &str = include_str!("../index.html");
+include!(concat!(env!("OUT_DIR"), "/dashboard_gz.rs"));
 
 const OTA_0_OFFSET: u32 = 0x01_0000;
 const OTA_1_OFFSET: u32 = 0x1F_0000;
@@ -123,6 +123,16 @@ enum AdvResolve {
     None,
 }
 
+fn copy_utf8_name(src: &[u8]) -> ([u8; 24], u8) {
+    let mut buf = [0u8; 24];
+    let mut len = src.len().min(24);
+    while len > 0 && core::str::from_utf8(&src[..len]).is_err() {
+        len -= 1;
+    }
+    buf[..len].copy_from_slice(&src[..len]);
+    (buf, len as u8)
+}
+
 fn resolve_adv_name(data: &[u8]) -> AdvResolve {
     let mut i = 0;
     let mut fallback_hint: Option<&[u8]> = None;
@@ -137,10 +147,8 @@ fn resolve_adv_name(data: &[u8]) -> AdvResolve {
         let payload = &data[i + 2..i + 1 + len];
 
         if (ad_type == 0x09 || ad_type == 0x08) && !payload.is_empty() {
-            let mut buf = [0u8; 24];
-            let nl = payload.len().min(24);
-            buf[..nl].copy_from_slice(&payload[..nl]);
-            return AdvResolve::Name(buf, nl as u8);
+            let (buf, nl) = copy_utf8_name(payload);
+            return AdvResolve::Name(buf, nl);
         } else if (ad_type == 0x02 || ad_type == 0x03) && payload.len() >= 2 {
             let mut j = 0;
             while j + 1 < payload.len() {
@@ -945,7 +953,7 @@ pub async fn run_wifi_portal<'d>(
         ap_pass: &str,
     ) {
         let mut rx_buf = [0u8; 1024];
-        let mut tx_buf = [0u8; 4096];
+        let mut tx_buf = [0u8; 8192];
         let mut req_buf = [0u8; 1536];
         stack.wait_config_up().await;
 
@@ -987,6 +995,7 @@ pub async fn run_wifi_portal<'d>(
             let mut path_buf = StringBuf::<96>::new();
             let mut auth_tok_buf = StringBuf::<40>::new();
             let mut host_is_foreign = false;
+            let mut if_none_match = false;
             let mut content_length = 0usize;
             {
                 let hdr_str = core::str::from_utf8(&req_buf[..body_start]).unwrap_or("");
@@ -1004,6 +1013,10 @@ pub async fn run_wifi_portal<'d>(
                             content_length = val.parse().unwrap_or(0);
                         } else if key.eq_ignore_ascii_case("x-api-token") {
                             let _ = auth_tok_buf.write_str(val);
+                        } else if key.eq_ignore_ascii_case("if-none-match")
+                            && val.contains(INDEX_HTML_ETAG.trim_matches('"'))
+                        {
+                            if_none_match = true;
                         } else if key.eq_ignore_ascii_case("host")
                             && !val.starts_with("192.168.4.1")
                         {
@@ -1084,6 +1097,9 @@ pub async fn run_wifi_portal<'d>(
                 sector_buf.fill(0xFF);
                 let mut sector_fill = 0usize;
                 let mut flash_err = false;
+                let mut ota_flash = esp_storage::FlashStorage::new(unsafe {
+                    esp_hal::peripherals::FLASH::steal()
+                });
 
                 let initial_body = &req_buf[body_start..total];
                 for &b in initial_body {
@@ -1095,10 +1111,7 @@ pub async fn run_wifi_portal<'d>(
                         if sector_fill == 4096 {
                             let addr = target_offset + (written - 4096) as u32;
                             let _st = store_mutex.lock().await;
-                            let mut flash = esp_storage::FlashStorage::new(unsafe {
-                                esp_hal::peripherals::FLASH::steal()
-                            });
-                            if flash.write(addr, &*sector_buf).is_err() {
+                            if ota_flash.write(addr, &*sector_buf).is_err() {
                                 flash_err = true;
                             }
                             sector_buf.fill(0xFF);
@@ -1128,10 +1141,7 @@ pub async fn run_wifi_portal<'d>(
                                     if sector_fill == 4096 {
                                         let addr = target_offset + (written - 4096) as u32;
                                         let _st = store_mutex.lock().await;
-                                        let mut flash = esp_storage::FlashStorage::new(unsafe {
-                                            esp_hal::peripherals::FLASH::steal()
-                                        });
-                                        if flash.write(addr, &*sector_buf).is_err() {
+                                        if ota_flash.write(addr, &*sector_buf).is_err() {
                                             flash_err = true;
                                             break;
                                         }
@@ -1150,10 +1160,7 @@ pub async fn run_wifi_portal<'d>(
                 if !flash_err && sector_fill > 0 {
                     let addr = target_offset + (written - sector_fill) as u32;
                     let _st = store_mutex.lock().await;
-                    let mut flash = esp_storage::FlashStorage::new(unsafe {
-                        esp_hal::peripherals::FLASH::steal()
-                    });
-                    if flash.write(addr, &*sector_buf).is_err() {
+                    if ota_flash.write(addr, &*sector_buf).is_err() {
                         flash_err = true;
                     }
                 }
@@ -1229,17 +1236,28 @@ pub async fn run_wifi_portal<'d>(
 
             match (method, path) {
                 ("GET", "/") | ("GET", "/index.html") => {
-                    let mut hdr = StringBuf::<320>::new();
-                    let _ = write!(
-                        hdr,
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nSet-Cookie: openpke_tok={}; Path=/; SameSite=Strict\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
-                        INDEX_HTML.len(),
-                        api_token
-                    );
-                    let _ = socket.write_all(hdr.as_bytes()).await;
-                    let _ = socket.write_all(INDEX_HTML.as_bytes()).await;
-                    let _ = socket.flush().await;
-                    Timer::after(Duration::from_millis(150)).await;
+                    let mut hdr = StringBuf::<384>::new();
+                    if if_none_match {
+                        let _ = write!(
+                            hdr,
+                            "HTTP/1.1 304 Not Modified\r\nETag: {}\r\nSet-Cookie: openpke_tok={}; Path=/; SameSite=Strict\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                            INDEX_HTML_ETAG,
+                            api_token
+                        );
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        let _ = socket.flush().await;
+                    } else {
+                        let _ = write!(
+                            hdr,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nETag: {}\r\nSet-Cookie: openpke_tok={}; Path=/; SameSite=Strict\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                            INDEX_HTML_GZ.len(),
+                            INDEX_HTML_ETAG,
+                            api_token
+                        );
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        let _ = socket.write_all(INDEX_HTML_GZ).await;
+                        let _ = socket.flush().await;
+                    }
                 }
                 ("POST", "/api/auth") => {
                     if parse_json_str(body, "password") == Some(ap_pass) {
@@ -1466,10 +1484,9 @@ pub async fn run_wifi_portal<'d>(
                             let mut pk = PassiveKey::empty();
                             pk.active = true;
                             pk.mac = mac;
-                            let bytes = name.as_bytes();
-                            let len = bytes.len().min(24);
-                            pk.name[..len].copy_from_slice(&bytes[..len]);
-                            pk.name_len = len as u8;
+                            let (pk_name, pk_len) = copy_utf8_name(name.as_bytes());
+                            pk.name = pk_name;
+                            pk.name_len = pk_len;
 
                             let mut st = store_mutex.lock().await;
                             if let Some(slot) = st.upsert_passive_key(pk).await {
@@ -1603,15 +1620,6 @@ pub async fn run_wifi_portal<'d>(
                     Timer::after(Duration::from_millis(400)).await;
                     software_reset();
                 }
-                ("GET", "/api/wifi/scan") => {
-                    write_http_response(
-                        &mut socket,
-                        "200 OK",
-                        "application/json",
-                        b"{\"networks\":[]}",
-                    )
-                    .await;
-                }
                 _ => {
                     write_http_response(
                         &mut socket,
@@ -1623,8 +1631,8 @@ pub async fn run_wifi_portal<'d>(
                 }
             }
 
-            Timer::after(Duration::from_millis(25)).await;
             socket.close();
+            let _ = socket.flush().await;
         }
     }
 
