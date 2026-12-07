@@ -348,13 +348,7 @@ fn read_otadata_seqs(flash: &mut esp_storage::FlashStorage<'_>) -> (u32, u32) {
     (parse_valid(&sec0), parse_valid(&sec1))
 }
 
-fn derive_ap_credentials() -> (StringBuf<24>, StringBuf<16>) {
-    let mut ssid = StringBuf::<24>::new();
-    let _ = ssid.write_str("OpenPKE-Setup");
-    let mut pass = StringBuf::<16>::new();
-    let _ = pass.write_str("12345678");
-    (ssid, pass)
-}
+
 
 fn generate_api_token(trng: &mut Trng) -> StringBuf<36> {
     let mut raw = [0u8; 16];
@@ -733,6 +727,37 @@ fn parse_json_str<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     Some(&quote1[..end_quote])
 }
 
+fn parse_json_unescaped<const N: usize>(body: &str, key: &str) -> Option<StringBuf<N>> {
+    let idx = body.find(key)?;
+    let rest = &body[idx + key.len()..];
+    let colon = rest.find(':')?;
+    let after_colon = rest[colon + 1..].trim_start();
+    let inner = after_colon.strip_prefix('"')?;
+    let mut out = StringBuf::<N>::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            return Some(out);
+        }
+        if c == '\\' {
+            let esc = chars.next()?;
+            let unesc = match esc {
+                '"' => '"',
+                '\\' => '\\',
+                '/' => '/',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                other => other,
+            };
+            let _ = out.write_char(unesc);
+        } else {
+            let _ = out.write_char(c);
+        }
+    }
+    None
+}
+
 fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = s.split(':');
@@ -812,20 +837,28 @@ pub async fn run_wifi_portal<'d>(
 ) -> ! {
     info!("Starting Wi-Fi SoftAP Configuration Portal (160 MHz)...");
 
-    let ble_cache = {
+    let (ble_cache, ap_ssid, ap_pass) = {
         let st = store_mutex.lock().await;
-        RefCell::new(PortalBleCache {
-            irks: st.irks,
-            passive_keys: st.passive_keys,
-            nearby: [ScannedBleDevice::empty(); 16],
-            last_paired_rssi: None,
-            last_paired_name: [0; 24],
-            last_paired_name_len: 0,
-            last_paired_ms: 0,
-            rssi_burst_active: false,
-            rssi_samples: [-127; 32],
-            rssi_sample_count: 0,
-        })
+        let mut ssid_buf = StringBuf::<32>::new();
+        let _ = ssid_buf.write_str(st.settings.ap_ssid_str());
+        let mut pass_buf = StringBuf::<64>::new();
+        let _ = pass_buf.write_str(st.settings.ap_pass_str());
+        (
+            RefCell::new(PortalBleCache {
+                irks: st.irks,
+                passive_keys: st.passive_keys,
+                nearby: [ScannedBleDevice::empty(); 16],
+                last_paired_rssi: None,
+                last_paired_name: [0; 24],
+                last_paired_name_len: 0,
+                last_paired_ms: 0,
+                rssi_burst_active: false,
+                rssi_samples: [-127; 32],
+                rssi_sample_count: 0,
+            }),
+            ssid_buf,
+            pass_buf,
+        )
     };
 
     // Single persistent BleConnector for the entire portal lifetime (never torn down mid-session)
@@ -880,7 +913,6 @@ pub async fn run_wifi_portal<'d>(
     let irk_cancel_signal: embassy_sync::signal::Signal<NoopRawMutex, ()> =
         embassy_sync::signal::Signal::new();
 
-    let (ap_ssid, ap_pass) = derive_ap_credentials();
     let api_token = generate_api_token(&mut trng);
 
     let ap_cfg = AccessPointConfig::default()
@@ -1358,7 +1390,7 @@ pub async fn run_wifi_portal<'d>(
                     let slot = active_ota_slot();
                     let _ = write!(
                         json,
-                        "{{\"locked\":{},\"mode\":\"ap\",\"ap_remaining\":{},\"unlock_dbm\":{},\"lock_dbm\":{},\"lock_delay\":{},\"adaptive_scan\":{},\"fw_version\":\"OpenPKE v{}\",\"fw_slot\":\"Bank {} • Verified\",",
+                        "{{\"locked\":{},\"mode\":\"ap\",\"ap_remaining\":{},\"unlock_dbm\":{},\"lock_dbm\":{},\"lock_delay\":{},\"adaptive_scan\":{},\"fw_version\":\"OpenPKE v{}\",\"fw_slot\":\"Bank {} • Verified\",\"ap_ssid\":\"",
                         locked,
                         rem,
                         st.settings.unlock_rssi,
@@ -1368,6 +1400,8 @@ pub async fn run_wifi_portal<'d>(
                         env!("CARGO_PKG_VERSION"),
                         if slot == 0 { 'A' } else { 'B' }
                     );
+                    write_json_escaped(&mut json, st.settings.ap_ssid_str());
+                    let _ = json.write_str("\",");
                     if let Some(lr) = last_rssi_opt {
                         let _ = write!(json, "\"lastRssi\":{},\"lastDeviceName\":\"", lr);
                         write_json_escaped(&mut json, last_dev_str);
@@ -1464,6 +1498,37 @@ pub async fn run_wifi_portal<'d>(
                     st.save_settings().await;
                     write_http_response(&mut socket, "200 OK", "application/json", b"{\"ok\":true}")
                         .await;
+                }
+                ("POST", "/api/wifi/ap") => {
+                    let ssid_opt = parse_json_unescaped::<36>(body, "\"ssid\"");
+                    let pass_opt = parse_json_unescaped::<68>(body, "\"password\"");
+                    if let Some(ssid_buf) = ssid_opt {
+                        let pass_slice = pass_opt.as_ref().map(|p| p.as_str());
+                        let mut st = store_mutex.lock().await;
+                        if st.settings.set_ap_credentials(ssid_buf.as_str(), pass_slice).is_ok() {
+                            st.save_settings().await;
+                            info!(
+                                "Updated SoftAP credentials in flash (ssid='{}', takes effect next Setup boot)",
+                                st.settings.ap_ssid_str()
+                            );
+                            write_http_response(
+                                &mut socket,
+                                "200 OK",
+                                "application/json",
+                                b"{\"ok\":true}",
+                            )
+                            .await;
+                            socket.close();
+                            continue;
+                        }
+                    }
+                    write_http_response(
+                        &mut socket,
+                        "400 Bad Request",
+                        "application/json",
+                        b"{\"error\":\"invalid hotspot settings\"}",
+                    )
+                    .await;
                 }
                 ("GET", "/api/ble/cached") => {
                     let c = ble_cache.borrow();

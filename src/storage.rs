@@ -183,6 +183,50 @@ impl SystemSettings {
         self.weak_scan_limit = self.weak_scan_limit.clamp(2, 60);
     }
 
+    pub fn ap_ssid_str(&self) -> &str {
+        let len = (self.wifi_ssid_len as usize).min(self.wifi_ssid.len());
+        if len > 0 {
+            if let Ok(s) = core::str::from_utf8(&self.wifi_ssid[..len]) {
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+        "OpenPKE-Setup"
+    }
+
+    pub fn ap_pass_str(&self) -> &str {
+        let len = (self.wifi_pass_len as usize).min(self.wifi_pass.len());
+        if len >= 8 {
+            if let Ok(s) = core::str::from_utf8(&self.wifi_pass[..len]) {
+                return s;
+            }
+        }
+        "12345678"
+    }
+
+    pub fn set_ap_credentials(&mut self, ssid: &str, password: Option<&str>) -> Result<(), ()> {
+        let sb = ssid.as_bytes();
+        if sb.is_empty() || sb.len() > 32 {
+            return Err(());
+        }
+        if let Some(pass) = password {
+            if !pass.is_empty() {
+                let pb = pass.as_bytes();
+                if pb.len() < 8 || pb.len() > 63 {
+                    return Err(());
+                }
+                self.wifi_pass = [0; 64];
+                self.wifi_pass[..pb.len()].copy_from_slice(pb);
+                self.wifi_pass_len = pb.len() as u8;
+            }
+        }
+        self.wifi_ssid = [0; 32];
+        self.wifi_ssid[..sb.len()].copy_from_slice(sb);
+        self.wifi_ssid_len = sb.len() as u8;
+        Ok(())
+    }
+
     fn to_bytes(&self) -> [u8; 104] {
         let mut buf = [0u8; 104];
         buf[0] = self.unlock_rssi as u8;
