@@ -263,7 +263,7 @@ async fn main(_spawner: Spawner) {
     let mode_btn = Input::new(peripherals.GPIO9, InputConfig::default().with_pull(Pull::Up));
 
     info!(
-        "OpenPKE v{} booting (Milestone 3: Keyless PKE Engine + Watchdog)",
+        "OpenPKE v{} — Passive Keyless Entry",
         env!("CARGO_PKG_VERSION")
     );
     let _ = OPENPKE_VER_MARKER;
@@ -549,7 +549,7 @@ async fn main(_spawner: Spawner) {
             if is_virgin_unit {
                 info!("No keys stored — Pairing window OPEN until first device pairs...");
             } else {
-                info!("Pairing window OPEN for 30s — tap 'OpenPKE Tracker' in iOS Bluetooth...");
+                info!("Pairing window OPEN for 30s — tap 'OpenPKE Tracker' in phone Bluetooth...");
             }
 
             let adv_and_accept = async {

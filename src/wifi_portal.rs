@@ -810,7 +810,7 @@ pub async fn run_wifi_portal<'d>(
     mode_btn: &'d Input<'d>,
     wdt: &'d mut Wdt<esp_hal::peripherals::TIMG1<'d>>,
 ) -> ! {
-    info!("Starting Wi-Fi SoftAP Dashboard Mode + Pre-Wi-Fi BLE Snapshot (160 MHz)...");
+    info!("Starting Wi-Fi SoftAP Configuration Portal (160 MHz)...");
 
     let ble_cache = {
         let st = store_mutex.lock().await;
