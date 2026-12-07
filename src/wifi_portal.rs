@@ -1000,11 +1000,28 @@ pub async fn run_wifi_portal<'d>(
                 status_led.set_high();
             }
 
-            // Long-press GPIO 9 (3s) exits Wi-Fi mode back to BLE PKE
+            // GPIO 9 in Setup mode:
+            // - Hold 5s continuously -> Reset SoftAP SSID/password to default & reboot into Setup mode
+            // - Hold 1..4s and release -> Exit Setup mode back to BLE PKE
             if mode_btn.is_low() {
                 let start = *press_start.get_or_insert_with(Instant::now);
+                if Instant::now().duration_since(start) >= Duration::from_secs(5) {
+                    info!("GPIO 9 held 5s -> Resetting SoftAP credentials to default...");
+                    {
+                        let mut st = store_mutex.lock().await;
+                        st.settings.wifi_ssid = [0; 32];
+                        st.settings.wifi_ssid_len = 0;
+                        st.settings.wifi_pass = [0; 64];
+                        st.settings.wifi_pass_len = 0;
+                        st.save_settings().await;
+                        st.flags.wifi_mode = true;
+                        st.save_flags().await;
+                    }
+                    software_reset();
+                }
+            } else if let Some(start) = press_start.take() {
                 if Instant::now().duration_since(start) >= Duration::from_secs(1) {
-                    info!("GPIO 9 held 3s -> Exiting Wi-Fi mode back to BLE PKE...");
+                    info!("GPIO 9 released -> Exiting Wi-Fi mode back to BLE PKE...");
                     {
                         let mut st = store_mutex.lock().await;
                         st.flags.wifi_mode = false;
@@ -1012,8 +1029,6 @@ pub async fn run_wifi_portal<'d>(
                     }
                     software_reset();
                 }
-            } else {
-                press_start = None;
             }
 
             // Auto-timeout back to BLE PKE mode
