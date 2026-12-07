@@ -104,6 +104,51 @@ impl ScannedBleDevice {
     }
 }
 
+#[gatt_server]
+struct PortalGattServer {
+    _heart_rate: PortalHeartRateService,
+}
+
+#[gatt_service(uuid = service::HEART_RATE)]
+struct PortalHeartRateService {
+    #[characteristic(uuid = characteristic::HEART_RATE_MEASUREMENT, read, notify)]
+    measurement: [u8; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IrkPairPhase {
+    Idle,
+    Advertising,
+    Connecting,
+    Success,
+    Timeout,
+    ErrorNoIrk,
+    ErrorDisconnected,
+}
+
+#[derive(Clone, Copy)]
+struct IrkPairState {
+    phase: IrkPairPhase,
+    deadline_ms: u64,
+    slot: usize,
+    name: [u8; 24],
+    name_len: u8,
+    fingerprint: [u8; 4],
+}
+
+impl IrkPairState {
+    const fn idle() -> Self {
+        Self {
+            phase: IrkPairPhase::Idle,
+            deadline_ms: 0,
+            slot: 0,
+            name: [0; 24],
+            name_len: 0,
+            fingerprint: [0; 4],
+        }
+    }
+}
+
 struct PortalBleCache {
     irks: [IrkDevice; MAX_IRK_DEVICES],
     passive_keys: [PassiveKey; MAX_PASSIVE_KEYS],
@@ -791,15 +836,22 @@ pub async fn run_wifi_portal<'d>(
     trng.fill_bytes(&mut bd_addr_bytes);
     bd_addr_bytes[5] |= 0xC0;
 
-    let mut ble_resources: HostResources<DefaultPacketPool, 0, 0> = HostResources::new();
-    let ble_stack = trouble_host::new(ble_ctrl, &mut ble_resources)
+    let ble_resources = crate::HOST_RES_CELL.init(HostResources::new());
+    let ble_stack = trouble_host::new(ble_ctrl, ble_resources)
         .set_random_address(Address::random(bd_addr_bytes))
-        .set_random_generator_seed(&mut trng);
+        .set_random_generator_seed(&mut trng)
+        .set_io_capabilities(IoCapabilities::NoInputNoOutput);
     let Host {
+        mut peripheral,
         central,
         runner: mut ble_runner,
         ..
     } = ble_stack.build();
+    let portal_server = PortalGattServer::new_with_config(GapConfig::Peripheral(PeripheralConfig {
+        name: "OpenPKE Tracker",
+        appearance: &appearance::heart_rate_sensor::GENERIC_HEART_RATE_SENSOR,
+    }))
+    .expect("Failed to build portal GATT server");
     let mut scanner = Scanner::new(central);
     let ble_handler = PortalBleHandler { cache: &ble_cache };
 
@@ -821,6 +873,12 @@ pub async fn run_wifi_portal<'d>(
     }
 
     let portal_scan_active = core::sync::atomic::AtomicBool::new(false);
+    let irk_pair_active = core::sync::atomic::AtomicBool::new(false);
+    let irk_pair_state = RefCell::new(IrkPairState::idle());
+    let irk_pair_signal: embassy_sync::signal::Signal<NoopRawMutex, ()> =
+        embassy_sync::signal::Signal::new();
+    let irk_cancel_signal: embassy_sync::signal::Signal<NoopRawMutex, ()> =
+        embassy_sync::signal::Signal::new();
 
     let (ap_ssid, ap_pass) = derive_ap_credentials();
     let api_token = generate_api_token(&mut trng);
@@ -866,7 +924,9 @@ pub async fn run_wifi_portal<'d>(
         dns_servers: Default::default(),
     });
 
-    let mut stack_resources = StackResources::<12>::new();
+    static PORTAL_NET_RES: static_cell::StaticCell<StackResources<12>> =
+        static_cell::StaticCell::new();
+    let stack_resources = PORTAL_NET_RES.init(StackResources::<12>::new());
     let dhcp_l2_ch: embassy_sync::channel::Channel<NoopRawMutex, DhcpL2Frame, 2> =
         embassy_sync::channel::Channel::new();
     let dhcp_l2_waker = embassy_sync::waitqueue::AtomicWaker::new();
@@ -875,12 +935,14 @@ pub async fn run_wifi_portal<'d>(
         rx: dhcp_l2_ch.receiver(),
         waker: &dhcp_l2_waker,
     };
-    let (stack, mut runner) = embassy_net::new(ap_driver, net_cfg, &mut stack_resources, seed);
+    let (stack, mut runner) = embassy_net::new(ap_driver, net_cfg, stack_resources, seed);
 
     let wdt_cell = RefCell::new(wdt);
     let lock_cell = RefCell::new(lock_relay);
     let unlock_cell = RefCell::new(unlock_relay);
-    let ota_sector_buf = RefCell::new([0xFFu8; 4096]);
+    static OTA_SECTOR_CELL: static_cell::StaticCell<RefCell<[u8; 4096]>> =
+        static_cell::StaticCell::new();
+    let ota_sector_buf = OTA_SECTOR_CELL.init(RefCell::new([0xFFu8; 4096]));
     let ap_deadline_ms: Mutex<NoopRawMutex, u64> = Mutex::new(180_000);
     let vehicle_locked: Mutex<NoopRawMutex, bool> = Mutex::new(true);
     let boot_instant = Instant::now();
@@ -942,6 +1004,10 @@ pub async fn run_wifi_portal<'d>(
         store_mutex: &'d Mutex<NoopRawMutex, OpenPkeStore<'d>>,
         ble_cache: &RefCell<PortalBleCache>,
         portal_scan_active: &core::sync::atomic::AtomicBool,
+        irk_pair_active: &core::sync::atomic::AtomicBool,
+        irk_pair_state: &RefCell<IrkPairState>,
+        irk_pair_signal: &embassy_sync::signal::Signal<NoopRawMutex, ()>,
+        irk_cancel_signal: &embassy_sync::signal::Signal<NoopRawMutex, ()>,
         wdt_cell: &RefCell<&'d mut Wdt<esp_hal::peripherals::TIMG1<'d>>>,
         lock_cell: &RefCell<&'d mut Output<'d>>,
         unlock_cell: &RefCell<&'d mut Output<'d>>,
@@ -953,7 +1019,7 @@ pub async fn run_wifi_portal<'d>(
         ap_pass: &str,
     ) {
         let mut rx_buf = [0u8; 1024];
-        let mut tx_buf = [0u8; 8192];
+        let mut tx_buf = [0u8; 4096];
         let mut req_buf = [0u8; 1536];
         stack.wait_config_up().await;
 
@@ -1590,12 +1656,100 @@ pub async fn run_wifi_portal<'d>(
                     software_reset();
                 }
                 ("POST", "/api/pair/irk") => {
-                    crate::set_next_boot_cmd(2);
+                    let has_slot = {
+                        let st = store_mutex.lock().await;
+                        st.irks.iter().any(|d| !d.active)
+                    };
+                    if !has_slot {
+                        write_http_response(
+                            &mut socket,
+                            "409 Conflict",
+                            "application/json",
+                            br#"{"error":"irk slots full"}"#,
+                        )
+                        .await;
+                    } else {
+                        portal_scan_active.store(false, core::sync::atomic::Ordering::Release);
+                        irk_cancel_signal.reset();
+                        irk_pair_signal.reset();
+                        {
+                            let mut ps = irk_pair_state.borrow_mut();
+                            *ps = IrkPairState::idle();
+                            ps.phase = IrkPairPhase::Advertising;
+                            ps.deadline_ms = Instant::now().as_millis() + 30_000;
+                        }
+                        irk_pair_active.store(true, core::sync::atomic::Ordering::Release);
+                        irk_pair_signal.signal(());
+                        write_http_response(
+                            &mut socket,
+                            "200 OK",
+                            "application/json",
+                            br#"{"ok":true,"remaining":30}"#,
+                        )
+                        .await;
+                    }
+                }
+                ("GET", "/api/pair/irk/status") => {
+                    let st = *irk_pair_state.borrow();
+                    let now_ms = Instant::now().as_millis();
+                    let rem = st.deadline_ms.saturating_sub(now_ms).div_ceil(1000).min(30);
+                    let mut resp = StringBuf::<320>::new();
+                    match st.phase {
+                        IrkPairPhase::Idle => {
+                            let _ = resp.write_str(r#"{"state":"idle"}"#);
+                        }
+                        IrkPairPhase::Advertising => {
+                            let _ = write!(
+                                resp,
+                                "{{\"state\":\"advertising\",\"remaining\":{}}}",
+                                rem
+                            );
+                        }
+                        IrkPairPhase::Connecting => {
+                            let _ = write!(
+                                resp,
+                                "{{\"state\":\"connecting\",\"remaining\":{}}}",
+                                rem
+                            );
+                        }
+                        IrkPairPhase::Success => {
+                            let name = core::str::from_utf8(&st.name[..st.name_len as usize])
+                                .unwrap_or("iPhone");
+                            let _ = write!(
+                                resp,
+                                "{{\"state\":\"success\",\"device\":{{\"id\":\"irk-{}\",\"name\":\"",
+                                st.slot
+                            );
+                            write_json_escaped(&mut resp, name);
+                            let _ = write!(
+                                resp,
+                                "\",\"type\":\"irk\",\"identifier\":\"{:02X}{:02X}:{:02X}{:02X}\",\"slot\":{},\"enabled\":true,\"rssi\":null}}}}",
+                                st.fingerprint[0],
+                                st.fingerprint[1],
+                                st.fingerprint[2],
+                                st.fingerprint[3],
+                                st.slot + 1
+                            );
+                        }
+                        IrkPairPhase::Timeout => {
+                            let _ = resp.write_str(r#"{"state":"timeout"}"#);
+                        }
+                        IrkPairPhase::ErrorNoIrk => {
+                            let _ = resp.write_str(r#"{"state":"error","reason":"no_irk"}"#);
+                        }
+                        IrkPairPhase::ErrorDisconnected => {
+                            let _ = resp.write_str(r#"{"state":"error","reason":"disconnected"}"#);
+                        }
+                    }
+                    write_http_response(&mut socket, "200 OK", "application/json", resp.as_bytes())
+                        .await;
+                }
+                ("DELETE", "/api/pair/irk") => {
+                    irk_pair_active.store(false, core::sync::atomic::Ordering::Release);
+                    irk_pair_state.borrow_mut().phase = IrkPairPhase::Idle;
+                    irk_cancel_signal.signal(());
                     write_http_response(&mut socket, "200 OK", "application/json", b"{\"ok\":true}")
                         .await;
-                    socket.close();
-                    Timer::after(Duration::from_millis(400)).await;
-                    software_reset();
                 }
                 ("POST", "/api/ap/extend") => {
                     let mut dl = ap_deadline_ms.lock().await;
@@ -1644,7 +1798,9 @@ pub async fn run_wifi_portal<'d>(
 
         let scan_ctrl = async {
             loop {
-                if !portal_scan_active.load(core::sync::atomic::Ordering::Acquire) {
+                if !portal_scan_active.load(core::sync::atomic::Ordering::Acquire)
+                    || irk_pair_active.load(core::sync::atomic::Ordering::Acquire)
+                {
                     Timer::after(Duration::from_millis(100)).await;
                     continue;
                 }
@@ -1656,11 +1812,196 @@ pub async fn run_wifi_portal<'d>(
                     let started = Instant::now();
                     while Instant::now().duration_since(started) < Duration::from_millis(1200) {
                         Timer::after(Duration::from_millis(100)).await;
-                        if !portal_scan_active.load(core::sync::atomic::Ordering::Acquire) {
+                        if !portal_scan_active.load(core::sync::atomic::Ordering::Acquire)
+                            || irk_pair_active.load(core::sync::atomic::Ordering::Acquire)
+                        {
                             break;
                         }
                     }
                 }
+            }
+        };
+
+        let pair_ctrl = async {
+            let mut adv_data = [0u8; 31];
+            let adv_len = AdStructure::encode_slice(
+                &[
+                    AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
+                    AdStructure::ServiceUuids16(&[[0x0D, 0x18]]),
+                    AdStructure::Unknown {
+                        ty: 0x19,
+                        data: &[0x40, 0x03],
+                    },
+                ],
+                &mut adv_data,
+            )
+            .expect("Failed to encode portal ADV data");
+
+            let mut scan_data = [0u8; 31];
+            let scan_len = AdStructure::encode_slice(
+                &[AdStructure::CompleteLocalName(b"OpenPKE Tracker")],
+                &mut scan_data,
+            )
+            .expect("Failed to encode portal SCAN_RSP data");
+
+            let mut adv_params = AdvertisementParameters::default();
+            adv_params.interval_min = Duration::from_millis(40);
+            adv_params.interval_max = Duration::from_millis(60);
+
+            loop {
+                irk_pair_signal.wait().await;
+                if !irk_pair_active.load(core::sync::atomic::Ordering::Acquire) {
+                    continue;
+                }
+                // Allow any in-flight scan session to release the radio cleanly
+                Timer::after(Duration::from_millis(150)).await;
+                if !irk_pair_active.load(core::sync::atomic::Ordering::Acquire) {
+                    continue;
+                }
+
+                info!("Portal live IRK pairing window OPEN (30s)...");
+                let adv_and_accept = async {
+                    let advertiser = peripheral
+                        .advertise(
+                            &adv_params,
+                            Advertisement::ConnectableScannableUndirected {
+                                adv_data: &adv_data[..adv_len],
+                                scan_data: &scan_data[..scan_len],
+                            },
+                        )
+                        .await
+                        .ok()?;
+                    advertiser.accept().await.ok()
+                };
+
+                let accepted = match embassy_futures::select::select3(
+                    adv_and_accept,
+                    Timer::after(Duration::from_secs(30)),
+                    irk_cancel_signal.wait(),
+                )
+                .await
+                {
+                    embassy_futures::select::Either3::First(Some(raw_conn)) => Some(raw_conn),
+                    embassy_futures::select::Either3::Second(_) => {
+                        info!("Portal live IRK pairing timed out (30s).");
+                        irk_pair_state.borrow_mut().phase = IrkPairPhase::Timeout;
+                        None
+                    }
+                    _ => None,
+                };
+
+                if let Some(raw_conn) = accepted {
+                    irk_pair_state.borrow_mut().phase = IrkPairPhase::Connecting;
+                    if let Ok(conn) = raw_conn.with_attribute_server(&portal_server) {
+                        info!("Portal pairing central connected -> requesting Just Works bond...");
+                        let _ = conn.raw().set_bondable(true);
+                        let _ = conn.raw().request_security();
+                        let conn_deadline = Instant::now() + Duration::from_secs(15);
+
+                        loop {
+                            let now = Instant::now();
+                            if now >= conn_deadline {
+                                warn!("Portal pairing connection timed out (15s).");
+                                irk_pair_state.borrow_mut().phase = IrkPairPhase::Timeout;
+                                break;
+                            }
+                            match embassy_futures::select::select3(
+                                conn.next(),
+                                Timer::after(conn_deadline - now),
+                                irk_cancel_signal.wait(),
+                            )
+                            .await
+                            {
+                                embassy_futures::select::Either3::Third(_) => {
+                                    break;
+                                }
+                                embassy_futures::select::Either3::Second(_) => {
+                                    warn!("Portal pairing connection timed out (15s).");
+                                    irk_pair_state.borrow_mut().phase = IrkPairPhase::Timeout;
+                                    break;
+                                }
+                                embassy_futures::select::Either3::First(
+                                    GattConnectionEvent::Disconnected { reason },
+                                ) => {
+                                    warn!("Portal pairing disconnected: {:?}", reason);
+                                    let mut ps = irk_pair_state.borrow_mut();
+                                    if ps.phase != IrkPairPhase::Success
+                                        && ps.phase != IrkPairPhase::ErrorNoIrk
+                                    {
+                                        ps.phase = IrkPairPhase::ErrorDisconnected;
+                                    }
+                                    break;
+                                }
+                                embassy_futures::select::Either3::First(
+                                    GattConnectionEvent::PairingComplete {
+                                        security_level,
+                                        bond,
+                                    },
+                                ) => {
+                                    info!(
+                                        "Portal SMP pairing complete (security: {:?}, bonded: {})",
+                                        security_level,
+                                        bond.is_some()
+                                    );
+                                    if let Some(bond_info) = bond {
+                                        if let Some(irk) = bond_info.identity.irk {
+                                            let irk_bytes = irk.0.to_le_bytes();
+                                            let mut dev = IrkDevice::empty();
+                                            dev.active = true;
+                                            dev.irk = irk_bytes;
+                                            dev.identity_addr.copy_from_slice(
+                                                bond_info.identity.bd_addr.raw(),
+                                            );
+                                            dev.addr_type =
+                                                if bond_info.identity.bd_addr.raw()[5] >= 0xC0 {
+                                                    1
+                                                } else {
+                                                    0
+                                                };
+                                            dev.set_name("iPhone");
+                                            let mut st = store_mutex.lock().await;
+                                            if let Some(slot) = st.upsert_irk(dev).await {
+                                                ble_cache.borrow_mut().irks = st.irks;
+                                                let saved = st.irks[slot];
+                                                let mut ps = irk_pair_state.borrow_mut();
+                                                ps.phase = IrkPairPhase::Success;
+                                                ps.slot = slot;
+                                                ps.name = saved.name;
+                                                ps.name_len = saved.name_len;
+                                                ps.fingerprint = [
+                                                    saved.irk[0],
+                                                    saved.irk[1],
+                                                    saved.irk[14],
+                                                    saved.irk[15],
+                                                ];
+                                                info!(
+                                                    "Portal live pairing saved IRK to slot {}!",
+                                                    slot + 1
+                                                );
+                                            }
+                                        } else {
+                                            warn!("Portal bonded device provided no IRK");
+                                            irk_pair_state.borrow_mut().phase =
+                                                IrkPairPhase::ErrorNoIrk;
+                                        }
+                                        let _ =
+                                            ble_stack.remove_bond_information(bond_info.identity);
+                                        break;
+                                    }
+                                }
+                                embassy_futures::select::Either3::First(
+                                    GattConnectionEvent::Gatt { event },
+                                ) => {
+                                    if let Ok(reply) = event.accept() {
+                                        reply.send().await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                irk_pair_active.store(false, core::sync::atomic::Ordering::Release);
             }
         };
 
@@ -1673,7 +2014,7 @@ pub async fn run_wifi_portal<'d>(
             }
         };
 
-        join(scan_ctrl, host_loop).await;
+        join(join(scan_ctrl, pair_ctrl), host_loop).await;
     };
 
     let call_worker = || {
@@ -1682,6 +2023,10 @@ pub async fn run_wifi_portal<'d>(
             store_mutex,
             &ble_cache,
             &portal_scan_active,
+            &irk_pair_active,
+            &irk_pair_state,
+            &irk_pair_signal,
+            &irk_cancel_signal,
             &wdt_cell,
             &lock_cell,
             &unlock_cell,

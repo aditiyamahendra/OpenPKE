@@ -68,7 +68,7 @@ static RADIO_INIT_CELL: StaticCell<esp_radio::Controller<'static>> = StaticCell:
 static TRNG_SRC_CELL: StaticCell<TrngSource<'static>> = StaticCell::new();
 static CACHE_CELL: StaticCell<BlockingMutex<NoopRawMutex, RefCell<PkeRuntimeCache>>> =
     StaticCell::new();
-static HOST_RES_CELL: StaticCell<
+pub(crate) static HOST_RES_CELL: StaticCell<
     HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX>,
 > = StaticCell::new();
 

@@ -1585,31 +1585,81 @@
         <span class="section-title num" id="irkSlotLabel">Bonded Phones • 0/30 Slots</span>
       </div>
 
-      <div class="card step-list" style="margin-bottom: 16px;" id="irkGuideCard">
-        <div class="handoff-step">
-          <div class="step-num">1</div>
-          <div class="step-copy">
-            <strong>Wi-Fi Dashboard Closes</strong>
-            <span>OpenPKE reboots out of AP mode into a 30-second BLE pairing window.</span>
+      <!-- View 1: Ready -->
+      <div id="irkReadyView">
+        <div class="card step-list" style="margin-bottom: 16px;" id="irkGuideCard">
+          <div class="handoff-step">
+            <div class="step-num">1</div>
+            <div class="step-copy">
+              <strong>Live AP Pairing (No Reboot)</strong>
+              <span>OpenPKE advertises <strong>OpenPKE Tracker</strong> over Bluetooth for 30s while keeping this dashboard online.</span>
+            </div>
+          </div>
+          <div class="handoff-step">
+            <div class="step-num">2</div>
+            <div class="step-copy">
+              <strong>Pair in Phone Bluetooth</strong>
+              <span>Open Settings → Bluetooth (or OpenPKE Key) and tap <strong>OpenPKE Tracker</strong>.</span>
+            </div>
+          </div>
+          <div class="handoff-step">
+            <div class="step-num">3</div>
+            <div class="step-copy">
+              <strong>Auto-Save &amp; Confirm</strong>
+              <span>OpenPKE extracts your 16-byte IRK to flash and confirms right here.</span>
+            </div>
           </div>
         </div>
-        <div class="handoff-step">
-          <div class="step-num">2</div>
-          <div class="step-copy">
-            <strong>Pair in iOS Bluetooth</strong>
-            <span>Open Settings → Bluetooth on your iPhone and tap OpenPKE under Other Devices.</span>
+
+        <div class="card" style="margin-bottom: 16px;">
+          <div class="field-row">
+            <label class="field-label" for="irkInitialNameInput">Phone Label</label>
+            <input class="field-input" id="irkInitialNameInput" type="text" maxlength="24" placeholder="e.g. Adit's iPhone 11">
           </div>
         </div>
-        <div class="handoff-step">
-          <div class="step-num">3</div>
-          <div class="step-copy">
-            <strong>Auto-Save &amp; Resume</strong>
-            <span>OpenPKE extracts the 16-byte IRK to flash and resumes proximity scanning.</span>
-          </div>
-        </div>
+
+        <button class="full-btn" id="startIrkPairBtn" type="button">Start Live Pairing (30s)</button>
       </div>
 
-      <button class="full-btn" id="startIrkPairBtn" type="button">Reboot into Pairing Mode (30s)</button>
+      <!-- View 2: Live Advertising / Negotiating -->
+      <div id="irkLiveView" hidden>
+        <div class="card card-pad" style="margin-bottom: 16px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <svg class="spinning" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2.4" stroke-linecap="round">
+                <path d="M21 12a9 9 0 1 1-6.219-8.56"></path>
+              </svg>
+              <strong id="irkLiveTitle" style="font-size: 16px;">Waiting for Phone…</strong>
+            </div>
+            <span class="tag num" id="irkCountdownPill" style="font-size: 13px; padding: 3px 9px;">00:30</span>
+          </div>
+          <div id="irkLiveSub" style="font-size: 14px; color: var(--text-secondary); line-height: 1.4;">
+            Open <strong>Settings → Bluetooth</strong> on your phone and tap <strong>OpenPKE Tracker</strong> under Other Devices.
+          </div>
+        </div>
+
+        <button class="full-btn tinted" id="cancelIrkPairBtn" type="button">Cancel Pairing</button>
+      </div>
+
+      <!-- View 3: Success Confirmation Card -->
+      <div id="irkSuccessCard" hidden>
+        <div class="card card-pad" style="margin-bottom: 16px; text-align: center;">
+          <div style="width: 52px; height: 52px; border-radius: 50%; background: var(--green-tint); color: var(--green-text); display: inline-flex; align-items: center; justify-content: center; margin: 4px auto 12px;">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+          </div>
+          <div style="font-size: 20px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 4px;">Phone Paired</div>
+          <div class="num" id="irkSuccessMeta" style="font-size: 13px; color: var(--text-secondary); margin-bottom: 16px;">Saved to IRK Slot 1 • ----:----</div>
+
+          <div style="background: var(--card-secondary); border-radius: var(--radius-sub); padding: 4px 12px; display: flex; align-items: center; gap: 10px; text-align: left;">
+            <label class="field-label" for="irkSuccessNameInput" style="width: 82px;">Name</label>
+            <input class="field-input" id="irkSuccessNameInput" type="text" maxlength="24" placeholder="iPhone">
+          </div>
+        </div>
+
+        <button class="full-btn" id="irkSuccessDoneBtn" type="button">Done</button>
+      </div>
     </div>
   </div>
 </div>
@@ -1870,6 +1920,7 @@
   }
 
   function closeAllSheets() {
+    stopIrkPairing(true);
     $("sheetBackdrop").classList.remove("open");
     $("pairSheet").classList.remove("open");
     $("detailSheet").classList.remove("open");
@@ -1884,12 +1935,14 @@
 
   /* + Pair Sheet Tabs & Enrollment */
   $("openPairBtn").addEventListener("click", () => {
+    resetIrkViews();
     setPairTab("watch");
     openSheet($("pairSheet"));
   });
 
   function setPairTab(tab) {
     const isWatch = tab === "watch";
+    if (isWatch) stopIrkPairing(true);
     $("pairTabWatch").classList.toggle("active", isWatch);
     $("pairTabWatch").setAttribute("aria-selected", String(isWatch));
     $("pairTabPhone").classList.toggle("active", !isWatch);
@@ -1980,19 +2033,122 @@
     }
   });
 
-  /* Phone IRK Pairing Reboot Handoff */
+  /* Live Phone IRK Pairing in AP Mode */
+  let irkPollTimer = null;
+  let irkPairingInFlight = false;
+  let pairedIrkDevice = null;
+
+  function resetIrkViews() {
+    pairedIrkDevice = null;
+    $("irkReadyView").hidden = false;
+    $("irkLiveView").hidden = true;
+    $("irkSuccessCard").hidden = true;
+    $("startIrkPairBtn").disabled = false;
+    $("startIrkPairBtn").textContent = "Start Live Pairing (30s)";
+    $("irkLiveTitle").textContent = "Waiting for Phone…";
+    $("irkCountdownPill").textContent = "00:30";
+  }
+
+  function stopIrkPairing(sendCancel) {
+    if (irkPollTimer) {
+      clearInterval(irkPollTimer);
+      irkPollTimer = null;
+    }
+    if (irkPairingInFlight) {
+      irkPairingInFlight = false;
+      if (sendCancel) {
+        api("/api/pair/irk", { method: "DELETE" }).catch(() => {});
+      }
+    }
+  }
+
   $("startIrkPairBtn").addEventListener("click", async () => {
     const btn = $("startIrkPairBtn");
     btn.disabled = true;
-    btn.textContent = "Rebooting into BLE Pairing…";
+    btn.textContent = "Starting BLE Window…";
     try {
       await api("/api/pair/irk", { method: "POST" });
-      showToast("Open Settings → Bluetooth on your phone");
+      irkPairingInFlight = true;
+      $("irkReadyView").hidden = true;
+      $("irkSuccessCard").hidden = true;
+      $("irkLiveView").hidden = false;
+      $("irkLiveTitle").textContent = "Waiting for Phone…";
+      $("irkCountdownPill").textContent = "00:30";
+
+      irkPollTimer = setInterval(async () => {
+        try {
+          const st = await api("/api/pair/irk/status");
+          if (!st) return;
+          if (st.state === "advertising" || st.state === "connecting") {
+            const rem = Math.max(0, Number(st.remaining || 0));
+            $("irkCountdownPill").textContent = `00:${String(rem).padStart(2, "0")}`;
+            if (st.state === "connecting") {
+              $("irkLiveTitle").textContent = "Negotiating IRK…";
+              $("irkLiveSub").textContent = "Confirm any Bluetooth pairing prompt on your phone.";
+            }
+          } else if (st.state === "success" && st.device) {
+            stopIrkPairing(false);
+            const dev = st.device;
+            const customLabel = $("irkInitialNameInput").value.trim();
+            if (customLabel) {
+              dev.name = customLabel;
+              api(`/api/devices/${encodeURIComponent(dev.id)}`, {
+                method: "PUT",
+                body: JSON.stringify({ name: customLabel, enabled: true })
+              }).catch(() => {});
+            }
+            const existingIdx = state.devices.findIndex((d) => d.id === dev.id);
+            if (existingIdx >= 0) state.devices[existingIdx] = dev;
+            else state.devices.push(dev);
+            renderDevices();
+
+            pairedIrkDevice = dev;
+            $("irkSuccessMeta").textContent = `Saved to IRK Slot ${dev.slot} • ${dev.identifier}`;
+            $("irkSuccessNameInput").value = dev.name;
+            $("irkInitialNameInput").value = "";
+            $("irkLiveView").hidden = true;
+            $("irkSuccessCard").hidden = false;
+            showToast("Phone IRK bonded & saved");
+          } else if (st.state === "timeout") {
+            stopIrkPairing(false);
+            resetIrkViews();
+            showToast("Pairing window timed out");
+          } else if (st.state === "error") {
+            stopIrkPairing(false);
+            resetIrkViews();
+            showToast(st.reason === "no_irk" ? "Device provided no IRK" : "Pairing disconnected");
+          }
+        } catch {}
+      }, 700);
     } catch {
       btn.disabled = false;
-      btn.textContent = "Reboot into Pairing Mode (30s)";
-      showToast("Controller unreachable");
+      btn.textContent = "Start Live Pairing (30s)";
+      showToast("Unable to start live pairing");
     }
+  });
+
+  $("cancelIrkPairBtn").addEventListener("click", () => {
+    stopIrkPairing(true);
+    resetIrkViews();
+    showToast("Pairing cancelled");
+  });
+
+  $("irkSuccessDoneBtn").addEventListener("click", async () => {
+    if (pairedIrkDevice) {
+      const nextName = $("irkSuccessNameInput").value.trim();
+      if (nextName && nextName !== pairedIrkDevice.name) {
+        try {
+          await api(`/api/devices/${encodeURIComponent(pairedIrkDevice.id)}`, {
+            method: "PUT",
+            body: JSON.stringify({ name: nextName, enabled: true })
+          });
+          pairedIrkDevice.name = nextName;
+          renderDevices();
+        } catch {}
+      }
+    }
+    resetIrkViews();
+    closeAllSheets();
   });
 
   /* Device Detail Sheet */
