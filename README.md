@@ -8,6 +8,7 @@ Pure Rust Passive Keyless Entry (PKE) firmware for the **ESP32-C3 SuperMini** (`
 - **Adaptive Duty-Cycle Scanning:** `80 MHz` passive BLE scanning (`100 ms` fast / `500 ms` eco mode) with hysteresis RSSI thresholds and walk-away auto-lock.
 - **Captive Portal Web Dashboard:** `160 MHz` hybrid `WIFI_AP_STA` SoftAP (`OpenPKE-Setup` at `192.168.4.1`, `openpke.local`) with live RSSI calibration, key management, and 3-minute auto-timeout.
 - **Signed Dual-Slot OTA:** ECDSA P-256 + SHA-256 firmware updates (`.openpke`) with semantic version anti-rollback and a 3-boot stability guard.
+- **Android Phone need an app to enable BLE broadcast like nRF  Connect or OpenPKE Key https://github.com/aditiyamahendra/openpkekey-android.git
 
 ## Hardware Pinout (ESP32-C3 SuperMini)
 | GPIO | Function |
