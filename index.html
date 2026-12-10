@@ -2818,7 +2818,13 @@
     return lead + out + trail;
   }
 
-  let translatingDom = false;
+  let i18nObserver = null;
+  function observeI18n() {
+    if (i18nObserver) {
+      i18nObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+  }
+
   function applyLanguage(lang) {
     currentLang = lang === "id" ? "id" : "en";
     localStorage.setItem("openpke_lang", currentLang);
@@ -2827,17 +2833,20 @@
       b.classList.toggle("active", b.dataset.lang === currentLang);
     });
 
-    translatingDom = true;
+    if (i18nObserver) i18nObserver.disconnect();
     try {
       const ph = PLACEHOLDERS[currentLang];
       Object.entries(ph).forEach(([id, text]) => {
         const el = $(id);
-        if (el) el.placeholder = text;
+        if (el && el.placeholder !== text) el.placeholder = text;
       });
       const hb = HTML_BLOCKS[currentLang];
       Object.entries(hb).forEach(([id, markup]) => {
         const el = $(id);
-        if (el) el.innerHTML = markup;
+        if (el && el.dataset.langRendered !== currentLang) {
+          el.innerHTML = markup;
+          el.dataset.langRendered = currentLang;
+        }
       });
 
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -2854,16 +2863,19 @@
         }
       }
     } finally {
-      translatingDom = false;
+      if (i18nObserver) {
+        i18nObserver.takeRecords();
+        observeI18n();
+      }
     }
   }
 
-  const i18nObserver = new MutationObserver(() => {
-    if (!translatingDom && currentLang === "id") {
+  i18nObserver = new MutationObserver(() => {
+    if (currentLang === "id") {
       applyLanguage("id");
     }
   });
-  i18nObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+  observeI18n();
 
   document.querySelectorAll(".lang-opt").forEach((btn) => {
     btn.addEventListener("click", () => applyLanguage(btn.dataset.lang));
