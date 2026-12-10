@@ -28,3 +28,7 @@ tools/keys/
 *.pem
 src/secrets.rs
 .env
+release/
+tools/keys/*.pem
+*.bin
+*.openpke
