@@ -29,6 +29,8 @@ pub struct IrkDevice {
     pub addr_type: u8,
     pub name: [u8; 24],
     pub name_len: u8,
+    pub ltk: [u8; 16],
+    pub security_level: u8,
 }
 
 impl IrkDevice {
@@ -41,6 +43,8 @@ impl IrkDevice {
             addr_type: 0,
             name: [0; 24],
             name_len: 0,
+            ltk: [0; 16],
+            security_level: 0,
         }
     }
 
@@ -56,8 +60,8 @@ impl IrkDevice {
         core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("Phone")
     }
 
-    fn to_bytes(&self) -> [u8; 50] {
-        let mut buf = [0u8; 50];
+    fn to_bytes(&self) -> [u8; 67] {
+        let mut buf = [0u8; 67];
         buf[0] = self.active as u8;
         buf[1..17].copy_from_slice(&self.irk);
         buf[17..23].copy_from_slice(&self.identity_addr);
@@ -65,6 +69,8 @@ impl IrkDevice {
         buf[24..48].copy_from_slice(&self.name);
         buf[48] = self.name_len;
         buf[49] = self.enabled as u8;
+        buf[50..66].copy_from_slice(&self.ltk);
+        buf[66] = self.security_level;
         buf
     }
 
@@ -80,6 +86,10 @@ impl IrkDevice {
         d.name.copy_from_slice(&buf[24..48]);
         d.name_len = buf[48].min(24);
         d.enabled = if buf.len() >= 50 { buf[49] != 0 } else { true };
+        if buf.len() >= 67 {
+            d.ltk.copy_from_slice(&buf[50..66]);
+            d.security_level = buf[66];
+        }
         if d.active && d.irk == [0u8; 16] && d.identity_addr == [0u8; 6] {
             d.active = false;
         }
@@ -454,7 +464,17 @@ impl<'a> OpenPkeStore<'a> {
             .position(|d| d.active && (d.irk == dev.irk || d.identity_addr == dev.identity_addr));
         let slot = existing.or_else(|| self.irks.iter().position(|d| !d.active))?;
 
-        if existing.is_none() && dev.name_len == 0 {
+        if let Some(prev_idx) = existing {
+            if dev.name_len == 0 && self.irks[prev_idx].name_len > 0 {
+                dev.name = self.irks[prev_idx].name;
+                dev.name_len = self.irks[prev_idx].name_len;
+            }
+            if dev.ltk == [0u8; 16] && self.irks[prev_idx].ltk != [0u8; 16] {
+                dev.ltk = self.irks[prev_idx].ltk;
+                dev.security_level = self.irks[prev_idx].security_level;
+            }
+            dev.enabled = self.irks[prev_idx].enabled;
+        } else if dev.name_len == 0 {
             let mut buf = [0u8; 16];
             let n = slot + 1;
             buf[..6].copy_from_slice(b"Phone_");

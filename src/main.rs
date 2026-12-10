@@ -146,17 +146,24 @@ extern "C" fn __esp_radio_misc_nvs_init() -> i32 {
 extern "C" fn __esp_radio_misc_nvs_deinit() {}
 
 const CONNECTIONS_MAX: usize = 1;
-const L2CAP_CHANNELS_MAX: usize = 2;
+const L2CAP_CHANNELS_MAX: usize = 3;
 
 #[gatt_server]
 struct OpenPkeGattServer {
-    _heart_rate: HeartRateService,
+    openpke: OpenPkeControlService,
 }
 
-#[gatt_service(uuid = service::HEART_RATE)]
-struct HeartRateService {
-    #[characteristic(uuid = characteristic::HEART_RATE_MEASUREMENT, read, notify)]
-    measurement: [u8; 2],
+#[gatt_service(uuid = "4f504b45-0001-4000-8000-00805f9b34fb")]
+struct OpenPkeControlService {
+    /// 0x01: Unlock, 0x02: Lock, 0x03: Trunk/Aux (no-op), 0x10: Pause key, 0x11: Resume key
+    #[characteristic(uuid = "4f504b45-0002-4000-8000-00805f9b34fb", write, write_without_response)]
+    control: u8,
+    /// [lock_state: u8, key_paused: u8, current_rssi: i8, unlock_threshold: i8, lock_threshold: i8]
+    #[characteristic(uuid = "4f504b45-0003-4000-8000-00805f9b34fb", read, notify)]
+    telemetry: [u8; 5],
+    /// [unlock_rssi: i8, lock_rssi: i8]
+    #[characteristic(uuid = "4f504b45-0004-4000-8000-00805f9b34fb", read, write)]
+    config: [u8; 2],
 }
 
 /// Fast synchronous snapshot of stored keys & thresholds for zero-overhead `on_adv_reports`
@@ -317,7 +324,7 @@ async fn main(_spawner: Spawner) {
     }
 
     // Open pairing window on boot if requested via dashboard OR if zero keys are stored yet
-    let mut initial_pair_window =
+    let initial_pair_window =
         boot_cmd == 2 || store.flags.pair_req || store.total_active_keys() == 0;
     if store.flags.pair_req {
         store.flags.pair_req = false;
@@ -355,6 +362,30 @@ async fn main(_spawner: Spawner) {
         .set_random_generator_seed(&mut trng)
         .set_io_capabilities(IoCapabilities::NoInputNoOutput);
 
+    // Restore persisted SMP bonds (LTK + IRK) so bonded Android/iOS centrals can encrypt GATT links
+    {
+        let st = store_mutex.lock().await;
+        for dev in st.irks.iter() {
+            if dev.active && dev.ltk != [0u8; 16] {
+                let sec = if dev.security_level >= 2 {
+                    SecurityLevel::EncryptedAuthenticated
+                } else {
+                    SecurityLevel::Encrypted
+                };
+                let bond = BondInformation::new(
+                    Identity {
+                        bd_addr: BdAddr::new(dev.identity_addr),
+                        irk: Some(IdentityResolvingKey::new(u128::from_le_bytes(dev.irk))),
+                    },
+                    LongTermKey::new(u128::from_le_bytes(dev.ltk)),
+                    sec,
+                    true,
+                );
+                let _ = stack.add_bond_information(bond);
+            }
+        }
+    }
+
     let Host {
         mut peripheral,
         central,
@@ -367,6 +398,20 @@ async fn main(_spawner: Spawner) {
         appearance: &appearance::heart_rate_sensor::GENERIC_HEART_RATE_SENSOR,
     }))
     .expect("Failed to build GATT server");
+
+    {
+        let st = store_mutex.lock().await;
+        let init_telem = [
+            1u8,
+            0u8,
+            -127i8 as u8,
+            st.settings.unlock_rssi as u8,
+            st.settings.lock_rssi as u8,
+        ];
+        let init_cfg = [st.settings.unlock_rssi as u8, st.settings.lock_rssi as u8];
+        let _ = server.set(&server.openpke.telemetry, &init_telem);
+        let _ = server.set(&server.openpke.config, &init_cfg);
+    }
 
     let scan_handler = PkeScanHandler {
         cache: &runtime_cache,
@@ -509,10 +554,11 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    // Task 3: On-Demand 30-Second BLE Pairing Window
+    // Task 3: Authenticated Bidirectional BLE GATT Service + On-Demand 30s Pairing Window
     let pairing_task = async {
-        let mut adv_data = [0u8; 31];
-        let adv_len = AdStructure::encode_slice(
+        // Pairing advertisement ("OpenPKE Tracker" + 0x180D for initial SMP bonding)
+        let mut pair_adv = [0u8; 31];
+        let pair_adv_len = AdStructure::encode_slice(
             &[
                 AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
                 AdStructure::ServiceUuids16(&[[0x0D, 0x18]]),
@@ -521,138 +567,512 @@ async fn main(_spawner: Spawner) {
                     data: &[0x40, 0x03],
                 },
             ],
-            &mut adv_data,
+            &mut pair_adv,
         )
-        .expect("Failed to encode ADV data");
+        .expect("Failed to encode pairing ADV data");
 
-        let mut scan_data = [0u8; 31];
-        let scan_len = AdStructure::encode_slice(
+        let mut pair_scan = [0u8; 31];
+        let pair_scan_len = AdStructure::encode_slice(
             &[AdStructure::CompleteLocalName(b"OpenPKE Tracker")],
-            &mut scan_data,
+            &mut pair_scan,
         )
-        .expect("Failed to encode SCAN_RSP data");
+        .expect("Failed to encode pairing SCAN_RSP data");
 
-        let mut adv_params = AdvertisementParameters::default();
-        adv_params.interval_min = Duration::from_millis(40);
-        adv_params.interval_max = Duration::from_millis(60);
+        // Normal operational advertisement for bonded OpenPKE Key app connections
+        let mut ctrl_adv = [0u8; 31];
+        let ctrl_adv_len = AdStructure::encode_slice(
+            &[
+                AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
+                AdStructure::ServiceUuids128(&[
+                    0x4f504b45_0001_4000_8000_00805f9b34fbu128.to_le_bytes(),
+                ]),
+            ],
+            &mut ctrl_adv,
+        )
+        .expect("Failed to encode control ADV data");
+
+        let mut ctrl_scan = [0u8; 31];
+        let ctrl_scan_len = AdStructure::encode_slice(
+            &[AdStructure::CompleteLocalName(b"OpenPKE-Keyless")],
+            &mut ctrl_scan,
+        )
+        .expect("Failed to encode control SCAN_RSP data");
+
+        let mut pair_adv_params = AdvertisementParameters::default();
+        pair_adv_params.interval_min = Duration::from_millis(40);
+        pair_adv_params.interval_max = Duration::from_millis(60);
+
+        let mut ctrl_adv_params = AdvertisementParameters::default();
+        ctrl_adv_params.interval_min = Duration::from_millis(250);
+        ctrl_adv_params.interval_max = Duration::from_millis(350);
+
+        let mut pair_window_until: Option<Instant> = if initial_pair_window {
+            Some(Instant::now() + Duration::from_secs(30))
+        } else {
+            None
+        };
 
         loop {
-            if initial_pair_window {
-                initial_pair_window = false;
-            } else {
-                pair_signal.wait().await;
+            if pair_signal.signaled() {
+                pair_signal.reset();
+                pair_window_until = Some(Instant::now() + Duration::from_secs(30));
             }
-            PAIRING_ACTIVE.store(true, Ordering::Relaxed);
-            Timer::after(Duration::from_millis(250)).await;
 
             let is_virgin_unit = store_mutex.lock().await.total_active_keys() == 0;
-            if is_virgin_unit {
-                info!("No keys stored — Pairing window OPEN until first device pairs...");
+            let in_pair_window = if is_virgin_unit {
+                true
+            } else if let Some(deadline) = pair_window_until {
+                if Instant::now() < deadline {
+                    true
+                } else {
+                    pair_window_until = None;
+                    false
+                }
             } else {
-                info!("Pairing window OPEN for 30s — tap 'OpenPKE Tracker' in phone Bluetooth...");
-            }
-
-            let adv_and_accept = async {
-                let advertiser = peripheral
-                    .advertise(
-                        &adv_params,
-                        Advertisement::ConnectableScannableUndirected {
-                            adv_data: &adv_data[..adv_len],
-                            scan_data: &scan_data[..scan_len],
-                        },
-                    )
-                    .await
-                    .ok()?;
-                advertiser.accept().await.ok()
+                false
             };
 
-            let accepted = if is_virgin_unit {
-                adv_and_accept.await
+            PAIRING_ACTIVE.store(in_pair_window, Ordering::Relaxed);
+            if in_pair_window {
+                if is_virgin_unit {
+                    info!("No keys stored — Pairing window OPEN until first device pairs...");
+                } else {
+                    info!("Pairing window OPEN for 30s — tap 'OpenPKE Tracker' in phone Bluetooth...");
+                }
+            }
+
+            let accepted = if in_pair_window {
+                let adv_fut = async {
+                    let advertiser = peripheral
+                        .advertise(
+                            &pair_adv_params,
+                            Advertisement::ConnectableScannableUndirected {
+                                adv_data: &pair_adv[..pair_adv_len],
+                                scan_data: &pair_scan[..pair_scan_len],
+                            },
+                        )
+                        .await
+                        .ok()?;
+                    advertiser.accept().await.ok()
+                };
+                if is_virgin_unit {
+                    adv_fut.await
+                } else {
+                    let rem = pair_window_until
+                        .unwrap_or_else(Instant::now)
+                        .saturating_duration_since(Instant::now());
+                    match embassy_futures::select::select(adv_fut, Timer::after(rem)).await {
+                        embassy_futures::select::Either::First(conn) => conn,
+                        embassy_futures::select::Either::Second(_) => {
+                            info!("Pairing window closed (30s timeout).");
+                            pair_window_until = None;
+                            PAIRING_ACTIVE.store(false, Ordering::Relaxed);
+                            None
+                        }
+                    }
+                }
             } else {
-                match embassy_futures::select::select(
-                    adv_and_accept,
-                    Timer::after(Duration::from_secs(30)),
-                )
-                .await
-                {
-                    embassy_futures::select::Either::First(Some(raw_conn)) => Some(raw_conn),
-                    _ => {
-                        info!("Pairing window closed (30s timeout).");
+                // Advertise OpenPKE Control GATT service while passive scanning runs concurrently
+                let adv_fut = async {
+                    let advertiser = peripheral
+                        .advertise(
+                            &ctrl_adv_params,
+                            Advertisement::ConnectableScannableUndirected {
+                                adv_data: &ctrl_adv[..ctrl_adv_len],
+                                scan_data: &ctrl_scan[..ctrl_scan_len],
+                            },
+                        )
+                        .await
+                        .ok()?;
+                    advertiser.accept().await.ok()
+                };
+                match embassy_futures::select::select(adv_fut, pair_signal.wait()).await {
+                    embassy_futures::select::Either::First(conn) => conn,
+                    embassy_futures::select::Either::Second(_) => {
+                        pair_window_until = Some(Instant::now() + Duration::from_secs(30));
                         None
                     }
                 }
             };
 
-            if let Some(raw_conn) = accepted {
-                if let Ok(conn) = raw_conn.with_attribute_server(&server) {
-                    info!("Central connected! Requesting Just Works bonding (15s timeout)...");
-                    let _ = conn.raw().set_bondable(true);
-                    let _ = conn.raw().request_security();
-                    let conn_deadline = Instant::now() + Duration::from_secs(15);
+            let Some(raw_conn) = accepted else {
+                continue;
+            };
 
-                    loop {
-                        let now = Instant::now();
-                        if now >= conn_deadline {
-                            warn!("Pairing connection timed out after 15s.");
-                            break;
-                        }
-                        match embassy_futures::select::select(
-                            conn.next(),
-                            Timer::after(conn_deadline - now),
-                        )
-                        .await
-                        {
-                            embassy_futures::select::Either::Second(_) => {
-                                warn!("Pairing connection timed out after 15s.");
-                                break;
-                            }
-                            embassy_futures::select::Either::First(GattConnectionEvent::Disconnected { reason }) => {
-                                warn!("Pairing connection closed: {:?}", reason);
-                                break;
-                            }
-                            embassy_futures::select::Either::First(GattConnectionEvent::PairingComplete { security_level, bond }) => {
-                                info!("SMP pairing complete (security: {:?}, bonded: {})", security_level, bond.is_some());
-                                if let Some(bond_info) = bond {
-                                    if let Some(irk) = bond_info.identity.irk {
-                                        let irk_bytes = irk.0.to_le_bytes();
-                                        let mut dev = IrkDevice::empty();
-                                        dev.active = true;
-                                        dev.irk = irk_bytes;
-                                        dev.identity_addr.copy_from_slice(
-                                            bond_info.identity.bd_addr.raw(),
-                                        );
-                                        dev.addr_type = if bond_info.identity.bd_addr.raw()[5] >= 0xC0 { 1 } else { 0 };
-                                        dev.set_name("iPhone");
-                                        let mut st = store_mutex.lock().await;
-                                        if let Some(slot) = st.upsert_irk(dev).await {
-                                            runtime_cache.lock(|cell| {
-                                                cell.borrow_mut().irks = st.irks;
-                                            });
-                                            info!("Saved IRK to flash slot {}!", slot);
-                                        }
-                                    } else {
-                                        warn!("Bonded device provided no IRK (identity: {:?})", bond_info.identity.bd_addr);
-                                    }
-                                    let _ = stack.remove_bond_information(bond_info.identity);
-                                    PAIRING_ACTIVE.store(false, Ordering::Relaxed);
-                                    runtime_cache.lock(|cell| {
-                                        cell.borrow_mut().engine.last_activity = Instant::now();
-                                    });
-                                    FAST_SCAN_ACTIVE.store(true, Ordering::Relaxed);
-                                    info!("Pairing complete — proximity scan active immediately");
-                                    break;
-                                }
-                            }
-                            embassy_futures::select::Either::First(GattConnectionEvent::Gatt { event }) => {
-                                if let Ok(reply) = event.accept() {
-                                    reply.send().await;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+            let Ok(conn) = raw_conn.with_attribute_server(&server) else {
+                continue;
+            };
+
+            let peer_addr: [u8; 6] = conn.raw().peer_address().raw().try_into().unwrap_or([0; 6]);
+            let mut resolved_slot: Option<usize> = runtime_cache
+                .lock(|cell| keyless::resolve_irk_slot(&peer_addr, &cell.borrow().irks));
+            let mut link_encrypted = matches!(
+                conn.raw().security_level(),
+                Ok(SecurityLevel::Encrypted) | Ok(SecurityLevel::EncryptedAuthenticated)
+            );
+            let mut telemetry_subscribed = false;
+
+            if in_pair_window {
+                info!("Central connected in pairing window! Requesting Just Works bonding...");
+                let _ = conn.raw().set_bondable(true);
+                let _ = conn.raw().request_security();
+            } else {
+                // Allow re-bonding only if peer has no saved LTK yet; otherwise reject unbonded centrals
+                let allow_bond = if let Some(slot) = resolved_slot {
+                    store_mutex.lock().await.irks[slot].ltk == [0u8; 16]
+                } else {
+                    false
+                };
+                let _ = conn.raw().set_bondable(allow_bond);
+                if !link_encrypted {
+                    let _ = conn.raw().request_security();
                 }
             }
+
+            // Release fast-scan lock as soon as connection is established so background scanning continues
+            PAIRING_ACTIVE.store(false, Ordering::Relaxed);
+            FAST_SCAN_ACTIVE.store(true, Ordering::Relaxed);
+
+            let build_telemetry = |slot_opt: Option<usize>| -> [u8; 5] {
+                runtime_cache.lock(|cell| {
+                    let rt = cell.borrow();
+                    let lock_byte = if rt.engine.state == keyless::LockState::Locked {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    let paused_byte = match slot_opt {
+                        Some(s) if rt.irks[s].active && !rt.irks[s].enabled => 1u8,
+                        Some(s) if rt.irks[s].active => 0u8,
+                        _ => 1u8,
+                    };
+                    [
+                        lock_byte,
+                        paused_byte,
+                        rt.engine.last_rssi as u8,
+                        rt.settings.unlock_rssi as u8,
+                        rt.settings.lock_rssi as u8,
+                    ]
+                })
+            };
+
+            let conn_started = Instant::now();
+            let mut last_telem_push = Instant::now();
+
+            loop {
+                // Disconnect unencrypted centrals that fail to authenticate within 12s
+                if !link_encrypted
+                    && Instant::now().duration_since(conn_started) >= Duration::from_secs(12)
+                {
+                    warn!("Rejecting unauthenticated BLE central after 12s timeout");
+                    break;
+                }
+
+                // Refresh live RSSI & push telemetry every 400ms while subscribed on an encrypted link
+                let tick_wait = Duration::from_millis(400);
+                match embassy_futures::select::select(conn.next(), Timer::after(tick_wait)).await {
+                    embassy_futures::select::Either::Second(_) => {
+                        if let Ok(sec) = conn.raw().security_level() {
+                            if matches!(
+                                sec,
+                                SecurityLevel::Encrypted | SecurityLevel::EncryptedAuthenticated
+                            ) {
+                                link_encrypted = true;
+                            }
+                        }
+                        if link_encrypted {
+                            if resolved_slot.is_none() {
+                                resolved_slot = runtime_cache.lock(|cell| {
+                                    keyless::resolve_irk_slot(&peer_addr, &cell.borrow().irks)
+                                });
+                            }
+                            if let Some(slot) = resolved_slot {
+                                if let Ok(rssi) = conn.raw().rssi(&stack).await {
+                                    let (act, is_enabled) = runtime_cache.lock(|cell| {
+                                        let mut rt = cell.borrow_mut();
+                                        let enabled = rt.irks[slot].active && rt.irks[slot].enabled;
+                                        if enabled {
+                                            let PkeRuntimeCache {
+                                                settings, engine, ..
+                                            } = &mut *rt;
+                                            let a = engine.on_authorized_seen(rssi, false, settings);
+                                            FAST_SCAN_ACTIVE
+                                                .store(engine.wants_fast_scan(), Ordering::Relaxed);
+                                            (a, true)
+                                        } else {
+                                            rt.engine.last_rssi = rssi;
+                                            (RelayAction::None, false)
+                                        }
+                                    });
+                                    if is_enabled && act != RelayAction::None {
+                                        relay_signal.signal(act);
+                                    }
+                                }
+                                if telemetry_subscribed
+                                    && Instant::now().duration_since(last_telem_push)
+                                        >= Duration::from_millis(380)
+                                {
+                                    last_telem_push = Instant::now();
+                                    let pkt = build_telemetry(Some(slot));
+                                    let _ = server.set(&server.openpke.telemetry, &pkt);
+                                    let _ = server.openpke.telemetry.notify(&conn, &pkt).await;
+                                }
+                            } else {
+                                warn!("Encrypted peer did not match any stored IRK slot -> disconnecting");
+                                break;
+                            }
+                        }
+                    }
+                    embassy_futures::select::Either::First(event) => match event {
+                        GattConnectionEvent::Disconnected { reason } => {
+                            info!("BLE central disconnected: {:?}", reason);
+                            break;
+                        }
+                        GattConnectionEvent::PairingComplete {
+                            security_level,
+                            bond,
+                        } => {
+                            info!(
+                                "SMP security complete (level: {:?}, bonded: {})",
+                                security_level,
+                                bond.is_some()
+                            );
+                            if matches!(
+                                security_level,
+                                SecurityLevel::Encrypted | SecurityLevel::EncryptedAuthenticated
+                            ) {
+                                link_encrypted = true;
+                            }
+                            if let Some(bond_info) = bond {
+                                if let Some(irk) = bond_info.identity.irk {
+                                    let mut dev = IrkDevice::empty();
+                                    dev.active = true;
+                                    dev.irk = irk.0.to_le_bytes();
+                                    dev.identity_addr
+                                        .copy_from_slice(bond_info.identity.bd_addr.raw());
+                                    dev.addr_type =
+                                        if bond_info.identity.bd_addr.raw()[5] >= 0xC0 {
+                                            1
+                                        } else {
+                                            0
+                                        };
+                                    dev.ltk = bond_info.ltk.0.to_le_bytes();
+                                    dev.security_level = match security_level {
+                                        SecurityLevel::EncryptedAuthenticated => 2,
+                                        _ => 1,
+                                    };
+                                    let mut st = store_mutex.lock().await;
+                                    if let Some(slot) = st.upsert_irk(dev).await {
+                                        runtime_cache.lock(|cell| {
+                                            cell.borrow_mut().irks = st.irks;
+                                        });
+                                        resolved_slot = Some(slot);
+                                        info!("Saved IRK + LTK to flash slot {}!", slot);
+                                    }
+                                    let _ = stack.add_bond_information(bond_info);
+                                    pair_window_until = None;
+                                } else {
+                                    warn!(
+                                        "Bonded device provided no IRK (identity: {:?})",
+                                        bond_info.identity.bd_addr
+                                    );
+                                }
+                            }
+                        }
+                        GattConnectionEvent::Gatt { event } => {
+                            if let Ok(sec) = conn.raw().security_level() {
+                                if matches!(
+                                    sec,
+                                    SecurityLevel::Encrypted | SecurityLevel::EncryptedAuthenticated
+                                ) {
+                                    link_encrypted = true;
+                                }
+                            }
+                            if link_encrypted && resolved_slot.is_none() {
+                                resolved_slot = runtime_cache.lock(|cell| {
+                                    keyless::resolve_irk_slot(&peer_addr, &cell.borrow().irks)
+                                });
+                            }
+
+                            let ctrl_handle = server.openpke.control.handle;
+                            let telem_handle = server.openpke.telemetry.handle;
+                            let cfg_handle = server.openpke.config.handle;
+
+                            match event {
+                                GattEvent::Read(read_ev) => {
+                                    let h = read_ev.handle();
+                                    let is_openpke_attr =
+                                        h == telem_handle || h == cfg_handle || h == ctrl_handle;
+                                    if is_openpke_attr && (!link_encrypted || resolved_slot.is_none())
+                                    {
+                                        let _ = conn.raw().request_security();
+                                        if let Ok(rep) = read_ev
+                                            .reject(AttErrorCode::INSUFFICIENT_ENCRYPTION)
+                                        {
+                                            rep.send().await;
+                                        }
+                                        continue;
+                                    }
+                                    if h == telem_handle {
+                                        let pkt = build_telemetry(resolved_slot);
+                                        let _ = server.set(&server.openpke.telemetry, &pkt);
+                                    } else if h == cfg_handle {
+                                        let cfg_bytes = runtime_cache.lock(|cell| {
+                                            let s = &cell.borrow().settings;
+                                            [s.unlock_rssi as u8, s.lock_rssi as u8]
+                                        });
+                                        let _ = server.set(&server.openpke.config, &cfg_bytes);
+                                    }
+                                    if let Ok(rep) = read_ev.accept() {
+                                        rep.send().await;
+                                    }
+                                }
+                                GattEvent::Write(write_ev) => {
+                                    let h = write_ev.handle();
+                                    let data = write_ev.data();
+                                    let is_openpke_attr =
+                                        h == ctrl_handle || h == cfg_handle || h == telem_handle;
+                                    if is_openpke_attr && (!link_encrypted || resolved_slot.is_none())
+                                    {
+                                        let _ = conn.raw().request_security();
+                                        if let Ok(rep) = write_ev
+                                            .reject(AttErrorCode::INSUFFICIENT_ENCRYPTION)
+                                        {
+                                            rep.send().await;
+                                        }
+                                        continue;
+                                    }
+
+                                    if h == ctrl_handle {
+                                        if let (Some(&cmd), Some(slot)) =
+                                            (data.first(), resolved_slot)
+                                        {
+                                            match cmd {
+                                                0x01 => {
+                                                    info!("GATT CMD 0x01 (slot {}): Manual Unlock", slot);
+                                                    runtime_cache.lock(|cell| {
+                                                        let mut rt = cell.borrow_mut();
+                                                        rt.engine.state =
+                                                            keyless::LockState::Unlocked;
+                                                        rt.engine.last_activity = Instant::now();
+                                                        rt.engine.last_seen = Some(Instant::now());
+                                                    });
+                                                    FAST_SCAN_ACTIVE.store(true, Ordering::Relaxed);
+                                                    relay_signal.signal(RelayAction::Unlock);
+                                                }
+                                                0x02 => {
+                                                    info!("GATT CMD 0x02 (slot {}): Manual Lock", slot);
+                                                    runtime_cache.lock(|cell| {
+                                                        let mut rt = cell.borrow_mut();
+                                                        rt.engine.state =
+                                                            keyless::LockState::Locked;
+                                                        rt.engine.last_activity = Instant::now();
+                                                    });
+                                                    relay_signal.signal(RelayAction::Lock);
+                                                }
+                                                0x03 => {
+                                                    info!("GATT CMD 0x03 (slot {}): Trunk/Aux (no-op)", slot);
+                                                }
+                                                0x10 => {
+                                                    info!("GATT CMD 0x10 (slot {}): Pause / Mute Key", slot);
+                                                    let mut st = store_mutex.lock().await;
+                                                    if st.irks[slot].active {
+                                                        let mut dev = st.irks[slot];
+                                                        dev.enabled = false;
+                                                        let _ = st.upsert_irk(dev).await;
+                                                        runtime_cache.lock(|cell| {
+                                                            let mut rt = cell.borrow_mut();
+                                                            rt.irks[slot].enabled = false;
+                                                            rt.engine.state =
+                                                                keyless::LockState::Locked;
+                                                        });
+                                                        relay_signal.signal(RelayAction::Lock);
+                                                    }
+                                                }
+                                                0x11 => {
+                                                    info!("GATT CMD 0x11 (slot {}): Resume / Unmute Key", slot);
+                                                    let mut st = store_mutex.lock().await;
+                                                    if st.irks[slot].active {
+                                                        let mut dev = st.irks[slot];
+                                                        dev.enabled = true;
+                                                        let _ = st.upsert_irk(dev).await;
+                                                        runtime_cache.lock(|cell| {
+                                                            let mut rt = cell.borrow_mut();
+                                                            rt.irks[slot].enabled = true;
+                                                            rt.engine.last_activity =
+                                                                Instant::now();
+                                                        });
+                                                        FAST_SCAN_ACTIVE
+                                                            .store(true, Ordering::Relaxed);
+                                                    }
+                                                }
+                                                other => {
+                                                    warn!("Unknown GATT control command: 0x{:02X}", other);
+                                                }
+                                            }
+                                            if telemetry_subscribed {
+                                                let pkt = build_telemetry(Some(slot));
+                                                let _ = server.set(&server.openpke.telemetry, &pkt);
+                                                let _ =
+                                                    server.openpke.telemetry.notify(&conn, &pkt).await;
+                                            }
+                                        }
+                                    } else if h == cfg_handle {
+                                        if data.len() >= 2 {
+                                            let new_unlock = data[0] as i8;
+                                            let new_lock = data[1] as i8;
+                                            let mut st = store_mutex.lock().await;
+                                            st.settings.unlock_rssi = new_unlock;
+                                            st.settings.lock_rssi = new_lock;
+                                            st.save_settings().await;
+                                            let saved_unlock = st.settings.unlock_rssi;
+                                            let saved_lock = st.settings.lock_rssi;
+                                            runtime_cache.lock(|cell| {
+                                                cell.borrow_mut().settings = st.settings;
+                                            });
+                                            let cfg_bytes =
+                                                [saved_unlock as u8, saved_lock as u8];
+                                            let _ = server.set(&server.openpke.config, &cfg_bytes);
+                                            info!(
+                                                "GATT Threshold Config updated: unlock={} dBm, lock={} dBm",
+                                                saved_unlock, saved_lock
+                                            );
+                                            if telemetry_subscribed {
+                                                let pkt = build_telemetry(resolved_slot);
+                                                let _ = server.set(&server.openpke.telemetry, &pkt);
+                                                let _ =
+                                                    server.openpke.telemetry.notify(&conn, &pkt).await;
+                                            }
+                                        }
+                                    } else if h == telem_handle + 1 && data.len() >= 2 {
+                                        // CCCD write on Live Status & RSSI characteristic
+                                        let cccd = u16::from_le_bytes([data[0], data[1]]);
+                                        telemetry_subscribed = (cccd & 0x0001) != 0;
+                                    }
+
+                                    let should_push_initial =
+                                        h == telem_handle + 1 && telemetry_subscribed;
+                                    if let Ok(rep) = write_ev.accept() {
+                                        rep.send().await;
+                                    }
+                                    if should_push_initial && link_encrypted {
+                                        let pkt = build_telemetry(resolved_slot);
+                                        let _ = server.set(&server.openpke.telemetry, &pkt);
+                                        let _ = server.openpke.telemetry.notify(&conn, &pkt).await;
+                                    }
+                                }
+                                GattEvent::Other(other_ev) => {
+                                    if let Ok(rep) = other_ev.accept() {
+                                        rep.send().await;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                }
+            }
+
             PAIRING_ACTIVE.store(false, Ordering::Relaxed);
             runtime_cache.lock(|cell| {
                 cell.borrow_mut().engine.last_activity = Instant::now();

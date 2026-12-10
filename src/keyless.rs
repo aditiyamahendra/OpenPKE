@@ -11,6 +11,20 @@ pub fn resolve_rpa(irk_le: &[u8; 16], addr: &[u8; 6]) -> bool {
     irk.resolve_address(&bt_hci::param::BdAddr::new(*addr))
 }
 
+
+/// Resolve a connected BLE peer address (identity or RPA) to an active IRK slot index.
+pub fn resolve_irk_slot(
+    addr: &[u8; 6],
+    irks: &[IrkDevice; MAX_IRK_DEVICES],
+) -> Option<usize> {
+    for (idx, dev) in irks.iter().enumerate() {
+        if dev.active && (dev.identity_addr == *addr || resolve_rpa(&dev.irk, addr)) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayAction {
     None,

@@ -93,6 +93,36 @@
     outline-offset: 2px;
   }
 
+  .lang-pill {
+    display: inline-flex;
+    background: var(--card-secondary);
+    padding: 2px;
+    border-radius: 999px;
+    border: 0.5px solid var(--sep);
+    margin-right: 6px;
+  }
+
+  .lang-opt {
+    min-width: 30px;
+    height: 24px;
+    padding: 0 7px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .lang-opt.active {
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+
   /* Top Navigation Bar */
   .nav-bar {
     position: sticky;
@@ -1228,6 +1258,10 @@
   <div class="nav-inner">
     <div class="nav-brand">OpenPKE</div>
     <div class="nav-inline-title" id="navInlineTitle">Devices</div>
+    <div class="lang-pill" role="group" aria-label="Language">
+      <button class="lang-opt active" type="button" data-lang="en">EN</button>
+      <button class="lang-opt" type="button" data-lang="id">ID</button>
+    </div>
     <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle appearance">
       <svg id="themeIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="4"></circle>
@@ -2575,7 +2609,269 @@
     }
   }
 
+  /* Bilingual EN / ID Dictionary & Live DOM Translator */
+  let currentLang = localStorage.getItem("openpke_lang") === "id" ? "id" : "en";
+
+  const ID_EXACT = {
+    "Devices": "Perangkat",
+    "Threshold & Sensitivity": "Ambang Batas & Sensitivitas",
+    "System & Firmware": "Sistem & Firmware",
+    "Sensitivity": "Sensitivitas",
+    "Firmware": "Firmware",
+    "Locked": "Terkunci",
+    "Unlocked": "Terbuka",
+    "Ready for proximity key": "Siap mendeteksi kunci jarak dekat",
+    "Doors unlocked": "Pintu tidak terkunci",
+    "Unlock": "Buka Kunci",
+    "Lock": "Kunci",
+    "+ Pair": "+ Pasangkan",
+    "No Paired Devices": "Belum Ada Perangkat Terpasang",
+    "Tap + Pair to add a phone, watch, or key fob.": "Ketuk + Pasangkan untuk menambah ponsel, jam tangan, atau remote kunci.",
+    "Supports up to 30 paired phones and 30 Bluetooth watches or key fobs.": "Mendukung hingga 30 ponsel dan 30 jam tangan atau remote Bluetooth.",
+    "Phone": "Ponsel",
+    "Watch / Fob": "Jam / Remote",
+    "Disabled": "Nonaktif",
+    "Signal Thresholds & Sensitivity": "Ambang Batas Sinyal & Sensitivitas",
+    "Last detected: --": "Terakhir terdeteksi: --",
+    "Last detected key": "Kunci terakhir terdeteksi",
+    "Measure": "Ukur",
+    "Measuring…": "Mengukur…",
+    "-100 dBm (Weak)": "-100 dBm (Lemah)",
+    "-40 dBm (Strong)": "-40 dBm (Kuat)",
+    "Unlock Signal Threshold": "Ambang Sinyal Buka Kunci",
+    "Lock Signal Threshold": "Ambang Sinyal Kunci",
+    "Set Here": "Atur di Sini",
+    "Timing & Power": "Waktu & Daya",
+    "Walk-Away Lock Delay": "Jeda Kunci Saat Menjauh",
+    "Adaptive Scan Duty Cycle": "Pemindaian Adaptif Hemat Daya",
+    "Reduces BLE scan rate when idle": "Mengurangi frekuensi pindai saat diam",
+    "Maintains a 15 dB buffer between unlock and lock zones.": "Menjaga selisih 15 dB antara zona buka dan kunci.",
+    "Saved to flash": "Tersimpan ke memori",
+    "Reset": "Atur Ulang",
+    "Setup Wi-Fi Hotspot": "Hotspot Wi-Fi Pengaturan",
+    "Hotspot Name": "Nama Hotspot",
+    "Password": "Kata Sandi",
+    "Show": "Tampilkan",
+    "Hide": "Sembunyikan",
+    "Gateway Address": "Alamat Gateway",
+    "Save Hotspot Settings": "Simpan Pengaturan Hotspot",
+    "Controller & Partition": "Kontroler & Partisi",
+    "Firmware Version": "Versi Firmware",
+    "Active Partition": "Partisi Aktif",
+    "Fail-Safe Recovery": "Pemulihan Otomatis",
+    "Automatic Rollback Active": "Rollback Otomatis Aktif",
+    "Setup Session Timeout": "Batas Waktu Sesi Pengaturan",
+    "Extend +3m": "Perpanjang +3m",
+    "Firmware Update": "Pembaruan Firmware",
+    "No firmware selected": "Belum ada file firmware dipilih",
+    "Select a verified .openpke or .bin update file": "Pilih file pembaruan .openpke atau .bin terverifikasi",
+    "Choose .openpke": "Pilih .openpke",
+    "Install Update": "Pasang Pembaruan",
+    "Uploading…": "Mengunggah…",
+    "Uploading & verifying…": "Mengunggah & memverifikasi…",
+    "Rebooting…": "Memulai ulang…",
+    "Update verified • Rebooting": "Pembaruan terverifikasi • Memulai ulang",
+    "Signature or flash error": "Kesalahan tanda tangan atau memori",
+    "Upload interrupted": "Unggahan terputus",
+    "Exit Setup & Resume Keyless": "Keluar Pengaturan & Lanjut Keyless",
+    "Tap Again to Restart": "Ketuk Lagi untuk Mulai Ulang",
+    "Resuming Keyless Mode…": "Melanjutkan Mode Keyless…",
+    "Cancel": "Batal",
+    "Pair Device": "Pasangkan Perangkat",
+    "Refresh": "Segarkan",
+    "Tap Refresh to scan for nearby watches and key fobs.": "Ketuk Segarkan untuk memindai jam tangan dan remote di sekitar.",
+    "No nearby watches or key fobs found. Tap Refresh to scan again.": "Tidak ada jam tangan atau remote di sekitar. Ketuk Segarkan untuk memindai lagi.",
+    "Manual Entry": "Input Manual",
+    "Name": "Nama",
+    "BLE MAC": "MAC BLE",
+    "Add Watch / Fob": "Tambah Jam / Remote",
+    "Start Bluetooth Pairing": "Mulai Pemasangan Bluetooth",
+    "Connect on Your Phone": "Hubungkan di Ponsel Anda",
+    "Automatic Key Setup": "Pengaturan Kunci Otomatis",
+    "Phone Label": "Label Ponsel",
+    "Start Pairing (30s)": "Mulai Pemasangan (30d)",
+    "Starting Pairing…": "Memulai Pemasangan…",
+    "Waiting for Phone…": "Menunggu Ponsel…",
+    "Pairing Phone…": "Memasangkan Ponsel…",
+    "Confirm the Bluetooth pairing request on your phone.": "Konfirmasi permintaan pemasangan Bluetooth di ponsel Anda.",
+    "Cancel Pairing": "Batalkan Pemasangan",
+    "Phone Paired": "Ponsel Terpasang",
+    "Done": "Selesai",
+    "Close": "Tutup",
+    "Device Details": "Detail Perangkat",
+    "Save": "Simpan",
+    "Paired Phone": "Ponsel Terpasang",
+    "Enable Key": "Aktifkan Kunci",
+    "Allow proximity unlock & lock triggers": "Izinkan pemicu buka & kunci otomatis jarak dekat",
+    "Authentication": "Autentikasi",
+    "Encrypted Phone Key": "Kunci Ponsel Terenkripsi",
+    "Bluetooth Address": "Alamat Bluetooth",
+    "Key ID": "ID Kunci",
+    "Storage Slot": "Slot Penyimpanan",
+    "Last RSSI": "RSSI Terakhir",
+    "Remove Device": "Hapus Perangkat",
+    "Tap Again to Remove": "Ketuk Lagi untuk Menghapus",
+    "Unlock pulse sent (400 ms)": "Sinyal buka kunci terkirim (400 ms)",
+    "Lock pulse sent (400 ms)": "Sinyal kunci terkirim (400 ms)",
+    "Controller unreachable": "Kontroler tidak terjangkau",
+    "Unable to scan nearby devices": "Gagal memindai perangkat di sekitar",
+    "Watch or fob saved": "Jam atau remote tersimpan",
+    "Failed to save device": "Gagal menyimpan perangkat",
+    "Phone paired & saved": "Ponsel terpasang & tersimpan",
+    "Pairing window timed out": "Waktu pemasangan habis",
+    "Phone did not share a digital key": "Ponsel tidak membagikan kunci digital",
+    "Pairing disconnected": "Pemasangan terputus",
+    "Unable to start pairing": "Gagal memulai pemasangan",
+    "Pairing cancelled": "Pemasangan dibatalkan",
+    "Device updated": "Perangkat diperbarui",
+    "Failed to update device": "Gagal memperbarui perangkat",
+    "Device removed": "Perangkat dihapus",
+    "Failed to remove device": "Gagal menghapus perangkat",
+    "Thresholds reset": "Ambang batas diatur ulang",
+    "Measuring authorized key signal for 3s…": "Mengukur sinyal kunci terdaftar selama 3d…",
+    "Could not start signal measurement": "Gagal memulai pengukuran sinyal",
+    "No active key signal detected": "Tidak ada sinyal kunci aktif terdeteksi",
+    "Unable to read measured RSSI": "Gagal membaca hasil ukur RSSI",
+    "Hotspot name must be 1–32 chars": "Nama hotspot harus 1–32 karakter",
+    "WPA2 password must be 8–63 chars": "Kata sandi WPA2 harus 8–63 karakter",
+    "Hotspot settings saved": "Pengaturan hotspot tersimpan",
+    "Failed to save hotspot settings": "Gagal menyimpan pengaturan hotspot",
+    "Session extended +3m": "Sesi diperpanjang +3m",
+    "Failed to extend session": "Gagal memperpanjang sesi",
+    "Firmware installed": "Firmware terpasang",
+    "Update verification failed": "Verifikasi pembaruan gagal",
+    "Connection lost during update": "Koneksi terputus saat pembaruan",
+    "Resuming keyless mode": "Melanjutkan mode keyless"
+  };
+
+  const EN_EXACT = Object.fromEntries(Object.entries(ID_EXACT).map(([k, v]) => [v, k]));
+
+  const PLACEHOLDERS = {
+    en: {
+      apPass: "Min 8 characters",
+      passiveNameInput: "e.g. Xiaomi Watch S4",
+      irkInitialNameInput: "e.g. My iPhone"
+    },
+    id: {
+      apPass: "Minimal 8 karakter",
+      passiveNameInput: "mis. Xiaomi Watch S4",
+      irkInitialNameInput: "mis. iPhone Saya"
+    }
+  };
+
+  const HTML_BLOCKS = {
+    en: {
+      irkGuideCard: `<div class="handoff-step"><div class="step-num">1</div><div class="step-copy"><strong>Start Bluetooth Pairing</strong><span>Tap Start Pairing below to make <strong>OpenPKE Tracker</strong> discoverable for 30 seconds.</span></div></div><div class="handoff-step"><div class="step-num">2</div><div class="step-copy"><strong>Connect on Your Phone</strong><span>Open your phone's Bluetooth settings (or the OpenPKE Key app) and select <strong>OpenPKE Tracker</strong>.</span></div></div><div class="handoff-step"><div class="step-num">3</div><div class="step-copy"><strong>Automatic Key Setup</strong><span>Your phone's digital key is saved automatically and ready for hands-free unlock.</span></div></div>`,
+      irkLiveSub: `Open <strong>Settings → Bluetooth</strong> on your phone and tap <strong>OpenPKE Tracker</strong> under Other Devices.`
+    },
+    id: {
+      irkGuideCard: `<div class="handoff-step"><div class="step-num">1</div><div class="step-copy"><strong>Mulai Pemasangan Bluetooth</strong><span>Ketuk Mulai Pemasangan di bawah agar <strong>OpenPKE Tracker</strong> terlihat selama 30 detik.</span></div></div><div class="handoff-step"><div class="step-num">2</div><div class="step-copy"><strong>Hubungkan di Ponsel Anda</strong><span>Buka pengaturan Bluetooth ponsel Anda (atau aplikasi OpenPKE Key) lalu pilih <strong>OpenPKE Tracker</strong>.</span></div></div><div class="handoff-step"><div class="step-num">3</div><div class="step-copy"><strong>Pengaturan Kunci Otomatis</strong><span>Kunci digital ponsel Anda tersimpan otomatis dan siap membuka kunci tanpa sentuh.</span></div></div>`,
+      irkLiveSub: `Buka <strong>Pengaturan → Bluetooth</strong> di ponsel Anda lalu ketuk <strong>OpenPKE Tracker</strong> di bagian Perangkat Lain.`
+    }
+  };
+
+  function translateString(str, lang) {
+    if (!str) return str;
+    const trimmed = str.trim();
+    if (!trimmed) return str;
+    const lead = str.match(/^\s*/)[0];
+    const trail = str.match(/\s*$/)[0];
+    const map = lang === "id" ? ID_EXACT : EN_EXACT;
+    if (map[trimmed]) return lead + map[trimmed] + trail;
+
+    let out = trimmed;
+    if (lang === "id") {
+      out = out
+        .replace(/^Setup • /, "Pengaturan • ")
+        .replace(/^Paired Devices • /, "Perangkat Terpasang • ")
+        .replace(/^Nearby Watches & Fobs • /, "Jam & Remote di Sekitar • ")
+        .replace(/^Paired Phones • /, "Ponsel Terpasang • ")
+        .replace(/^Unlock (-?\d+)$/, "Buka $1")
+        .replace(/^Lock (-?\d+)$/, "Kunci $1")
+        .replace(/^(\d+) dB gap$/, "Jarak $1 dB")
+        .replace(/^([0-9:]+) remaining$/, "Tersisa $1")
+        .replace(/• Ready to install$/, "• Siap dipasang")
+        .replace(/^Last detected: /, "Terakhir terdeteksi: ")
+        .replace(/^Unlock set to (-?\d+ dBm)$/, "Buka kunci diatur ke $1")
+        .replace(/^Lock set to (-?\d+ dBm)$/, "Kunci diatur ke $1")
+        .replace(/^Median signal: (-?\d+ dBm)$/, "Sinyal median: $1")
+        .replace(/^Saved to Phone Slot (\d+) • /, "Tersimpan di Slot Ponsel $1 • ")
+        .replace(/^(Phone|Fob) Slot (\d+) of 30$/, (_, k, n) => `Slot ${k === "Phone" ? "Ponsel" : "Remote"} ${n} dari 30`);
+    } else {
+      out = out
+        .replace(/^Pengaturan • /, "Setup • ")
+        .replace(/^Perangkat Terpasang • /, "Paired Devices • ")
+        .replace(/^Jam & Remote di Sekitar • /, "Nearby Watches & Fobs • ")
+        .replace(/^Ponsel Terpasang • /, "Paired Phones • ")
+        .replace(/^Buka (-?\d+)$/, "Unlock $1")
+        .replace(/^Kunci (-?\d+)$/, "Lock $1")
+        .replace(/^Jarak (\d+) dB$/, "$1 dB gap")
+        .replace(/^Tersisa ([0-9:]+)$/, "$1 remaining")
+        .replace(/• Siap dipasang$/, "• Ready to install")
+        .replace(/^Terakhir terdeteksi: /, "Last detected: ")
+        .replace(/^Buka kunci diatur ke (-?\d+ dBm)$/, "Unlock set to $1")
+        .replace(/^Kunci diatur ke (-?\d+ dBm)$/, "Lock set to $1")
+        .replace(/^Sinyal median: (-?\d+ dBm)$/, "Median signal: $1")
+        .replace(/^Tersimpan di Slot Ponsel (\d+) • /, "Saved to Phone Slot $1 • ")
+        .replace(/^Slot (Ponsel|Remote) (\d+) dari 30$/, (_, k, n) => `${k === "Ponsel" ? "Phone" : "Fob"} Slot ${n} of 30`);
+    }
+    return lead + out + trail;
+  }
+
+  let translatingDom = false;
+  function applyLanguage(lang) {
+    currentLang = lang === "id" ? "id" : "en";
+    localStorage.setItem("openpke_lang", currentLang);
+    document.documentElement.lang = currentLang;
+    document.querySelectorAll(".lang-opt").forEach((b) => {
+      b.classList.toggle("active", b.dataset.lang === currentLang);
+    });
+
+    translatingDom = true;
+    try {
+      const ph = PLACEHOLDERS[currentLang];
+      Object.entries(ph).forEach(([id, text]) => {
+        const el = $(id);
+        if (el) el.placeholder = text;
+      });
+      const hb = HTML_BLOCKS[currentLang];
+      Object.entries(hb).forEach(([id, markup]) => {
+        const el = $(id);
+        if (el) el.innerHTML = markup;
+      });
+
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const parentTag = node.parentElement && node.parentElement.tagName;
+        if (parentTag === "SCRIPT" || parentTag === "STYLE") continue;
+        if (node.parentElement && (node.parentElement.id === "irkGuideCard" || node.parentElement.closest("#irkGuideCard") || node.parentElement.id === "irkLiveSub")) {
+          continue;
+        }
+        const nextVal = translateString(node.nodeValue, currentLang);
+        if (nextVal !== node.nodeValue) {
+          node.nodeValue = nextVal;
+        }
+      }
+    } finally {
+      translatingDom = false;
+    }
+  }
+
+  const i18nObserver = new MutationObserver(() => {
+    if (!translatingDom && currentLang === "id") {
+      applyLanguage("id");
+    }
+  });
+  i18nObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+  document.querySelectorAll(".lang-opt").forEach((btn) => {
+    btn.addEventListener("click", () => applyLanguage(btn.dataset.lang));
+  });
+  applyLanguage(currentLang);
+
   loadInitialState().then(async () => {
+    applyLanguage(currentLang);
     try {
       const cached = await api("/api/ble/cached");
       if (cached && Array.isArray(cached.devices)) {
